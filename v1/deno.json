@@ -1,5 +1,5 @@
 {
   "tasks": {
-    "dev": "deno run --allow-net --watch main.ts"
+    "stats": "deno run --allow-net=api.github.com --allow-env=GITHUB_TOKEN --allow-run=gh --allow-write main.ts"
   }
 }
