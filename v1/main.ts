@@ -1,5 +1,5 @@
-import { Octokit } from "npm:octokit@4.0.2";
-import { parseArgs } from "jsr:@std/cli@1/parse-args";
+import { parseArgs } from "node:util";
+import { Octokit } from "octokit";
 
 /**
  * GitHub PR review stats: who opens PRs and who reviews them.
@@ -9,9 +9,9 @@ import { parseArgs } from "jsr:@std/cli@1/parse-args";
  * in a date window, with their reviews inlined: ~1 request per 50 PRs.
  *
  * Usage:
- *   deno task stats --org my-org --team my-team --since 2026-09-01
- *   deno task stats --org my-org --author alice --author bob
- *   deno task stats --org my-org --repo my-repo --json out.json
+ *   bun stats --org my-org --team my-team --since 2026-09-01
+ *   bun stats --org my-org --author alice --author bob
+ *   bun stats --org my-org --repo my-repo --json out.json
  */
 
 const HELP = `Options:
@@ -25,15 +25,31 @@ const HELP = `Options:
   --json <path>        also write raw PRs + aggregates to a JSON file
 Token: $GITHUB_TOKEN, else the output of \`gh auth token\`.`;
 
-const args = parseArgs(Deno.args, {
-  string: ["org", "team", "since", "until", "json"],
-  collect: ["author", "repo"],
-  boolean: ["include-bots", "help"],
-});
+let args;
+try {
+  ({ values: args } = parseArgs({
+    args: Bun.argv.slice(2),
+    options: {
+      org: { type: "string" },
+      team: { type: "string" },
+      since: { type: "string" },
+      until: { type: "string" },
+      json: { type: "string" },
+      author: { type: "string", multiple: true, default: [] },
+      repo: { type: "string", multiple: true, default: [] },
+      "include-bots": { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  }));
+} catch (e) {
+  console.error((e as Error).message + "\n");
+  console.log(HELP);
+  process.exit(1);
+}
 
 if (args.help || !args.org) {
   console.log(HELP);
-  Deno.exit(args.help ? 0 : 1);
+  process.exit(args.help ? 0 : 1);
 }
 
 const org = args.org;
@@ -43,13 +59,13 @@ const since = args.since ??
 const until = args.until ?? today;
 
 async function getToken(): Promise<string> {
-  const fromEnv = Deno.env.get("GITHUB_TOKEN");
+  const fromEnv = process.env.GITHUB_TOKEN;
   if (fromEnv) return fromEnv;
-  const out = await new Deno.Command("gh", { args: ["auth", "token"] }).output();
+  const out = Bun.spawnSync(["gh", "auth", "token"], { stderr: "ignore" });
   if (!out.success) {
     throw new Error("No token: set GITHUB_TOKEN or run `gh auth login`");
   }
-  return new TextDecoder().decode(out.stdout).trim();
+  return out.stdout.toString().trim();
 }
 
 const octokit = new Octokit({ auth: await getToken() });
@@ -103,7 +119,6 @@ type SearchResponse = {
   search: {
     issueCount: number;
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
-    // deno-lint-ignore no-explicit-any
     nodes: any[];
   };
 };
@@ -277,13 +292,13 @@ if (import.meta.main) {
   const { data: me } = await octokit.rest.users.getAuthenticated();
   console.log(`Hello, ${me.login}. Org: ${org}, PRs created ${since}..${until}`);
 
-  let authorFilter: string[] = (args.author as string[]) ?? [];
+  let authorFilter: string[] = args.author;
   if (args.team) {
     const members = await getTeamMembers(args.team);
     console.log(`Team ${args.team}: ${members.length} members`);
     authorFilter = [...authorFilter, ...members];
   }
-  const repos = (args.repo as string[]) ?? [];
+  const repos = args.repo;
 
   const scopes = repos.length ? repos.map((r) => `repo:${org}/${r}`) : [`org:${org}`];
   const authorScopes = authorFilter.length ? authorFilter.map((a) => `author:${a}`) : [""];
@@ -297,7 +312,7 @@ if (import.meta.main) {
     }
   }
   const prs = [...byId.values()];
-  const { authors, reviewers, pairs } = aggregate(prs, !!args["include-bots"]);
+  const { authors, reviewers, pairs } = aggregate(prs, args["include-bots"]);
 
   const truncated = prs.filter((p) => p.reviewsTruncated).length;
   console.log(
@@ -343,7 +358,7 @@ if (import.meta.main) {
   );
 
   if (args.json) {
-    await Deno.writeTextFile(
+    await Bun.write(
       args.json,
       JSON.stringify(
         {

@@ -1,0 +1,16 @@
+{
+  "name": "github-pr-stats-v1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "stats": "bun main.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "octokit": "4.0.2"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.5",
+    "typescript": "5.9.3"
+  }
+}
