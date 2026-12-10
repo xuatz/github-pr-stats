@@ -1,6 +1,6 @@
 ## GitHub PR review stats
 
-Who opens PRs and who reviews them, for PRs created in a date window.
+Who opens PRs and who reviews them, for PRs created in a date window. By default a run prints the team report followed by a [People](#people) section with a row for everyone involved; `--user <login>` prints one person's report instead.
 
 The token comes from `$GITHUB_TOKEN`, or from `gh auth token` if that is unset.
 
@@ -36,6 +36,23 @@ The script lists your orgs (`GET /user/orgs`, one request) only when the choice 
 When the scope covers more than one owner, repos are named `owner/name` everywhere: console tables, the HTML report and `--json` (`prs[].repo`, the keys of `repos`), so two orgs' repos with the same name aren't merged. With one owner they keep their short name. `--json` has `scope` (a readable label) and `owners` (`[{ kind: "org" | "user", login }]`).
 
 `--repo` and `--exclude-repo` take `owner/name`, whose owner must be in the scope. A bare name works when the scope has one owner, and is an error when it has several. `--team` needs a scope of exactly one org: several owners, or only your personal repos, is an error.
+
+### People
+
+With no `--user`, the output is the team report plus a **People** section: a personal report (the same one as [`--user`](#personal-report---user), built with `buildUserReport()`) for everyone involved. There's no flag for it; it's the default.
+
+- **Who's involved**: everyone who authored a PR created in the range, or submitted a review in the range on a PR in scope. Commenters who never reviewed aren't included. Bots are left out unless `--include-bots` is set. Logins are matched case-insensitively.
+- **Scope flags narrow both parts**: `--team`, `--author`, `--repo`, `--my-repos` and `--exclude-*` decide which PRs are fetched, and people come only from those PRs. With `--team`, for example, the list has the team's authors and everyone who reviewed their PRs, including reviewers outside the team.
+- **Console**: after the team tables, a People table with one row per person: authored PRs, merged, median time to first review, distinct PRs reviewed, approved / changes requested / commented (every review, as in the personal report) and median review turnaround. It's sorted by activity, which is authored PRs plus distinct PRs reviewed, most first, then by login. Full per-person tables are only in `--html` and `--json`.
+- **`--html`**: the team report, then a People section with the same summary table. Each name links to that person's section further down the page. Sections are collapsed (`<details>`), in the same activity order, and click to expand. To keep the file reasonable at a few hundred people and thousands of PRs, each section has only a one-line summary and the two tables; the notes on turnaround and rubber stamps are said once at the top of the section. About 250 people and 5,000 PRs make a file of about 4 MB.
+- **`--json`**: the team report plus `users: { <login>: <personal report> }`, each in the `--user` `--json` shape, in activity order.
+- Rubber stamps are never attributed to a person, in the summary table or the sections: the per-PR flag can appear on a person's authored PRs, as in `--user`.
+
+**The older-PRs search.** The team report fetches the PRs *created* in the range, with their reviews. A review submitted in the range on a PR created before it would be missed, so the run adds one search over the same scope: PRs created before `--since` but updated within the range, as `updated:<since>..<end of today> created:<<since>T00:00:00Z`. A PR's last update is never earlier than a review on it, so every PR with a review in the range was updated in it, and the `updated:` range runs to the end of today (UTC) rather than `--until` for the same reason. The `created:<` qualifier skips the PRs the main search already fetched, so none are fetched twice. It goes through the same range splitting and response cache as the main search, runs one search at a time with a progress line, and the run ends with the usual rate-limit summary.
+
+These older PRs count only toward people's review sections. The team tables, headline numbers, the `prs` list in `--json` and the authored part of each personal report count only PRs created in the range, so the team report's numbers are the same as without the People section. There are no per-person `reviewed-by:` searches.
+
+Measured scale: one org had about 5,600 PRs and about 250 involved people over 90 days. Expect about 70–100 search pages (around 300 rate-limit points) and 5–10 minutes with an empty cache.
 
 ### Personal report (`--user`)
 
@@ -78,7 +95,7 @@ When some responses came from the cache, the script says how many, and the Graph
 
 `--exclude-author <login>` and `--exclude-repo <name>` (both repeatable; `--exclude-repo` also takes `owner/name`, see [Scope](#scope)) leave out PRs by that author or in that repo, for example one prolific author or a repo that doesn't use reviews, so they don't dominate the totals and medians. On an org-wide search they become `-author:` / `-repo:` search qualifiers, so the excluded PRs are never fetched. With `--team` or `--author` an excluded login is dropped from the author list instead, and with `--repo` an excluded repo is dropped from the repo list. GitHub caps a search query at 256 characters, and over that limit it can return no results without an error, so the script warns when a query is too long. That happens after roughly 7 exclusions of long names.
 
-It prints these tables: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, possible rubber-stamp approvals, leading vs follow-on approvals per reviewer, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the rubber-stamp list (`rubberStamps`), leading vs follow-on approvals (`approvers`) and repo health (`repos`).
+It prints these tables, then the [People](#people) table: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, possible rubber-stamp approvals, leading vs follow-on approvals per reviewer, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the rubber-stamp list (`rubberStamps`), leading vs follow-on approvals (`approvers`), repo health (`repos`) and each person's report (`users`).
 
 ### HTML report
 
@@ -93,6 +110,7 @@ It prints these tables: PR authors, unreviewed PRs by what happened instead (com
 - Possible rubber-stamp approvals: the flagged PR list described under [Rubber-stamp approvals](#rubber-stamp-approvals).
 - Leading and follow-on approvals: the per-reviewer table described under [Leading vs follow-on approvals](#leading-vs-follow-on-approvals).
 - Open PRs older than three weeks, measured to the end of `--until` or to now, whichever is earlier. A PR's state is its state now, so with a past `--until` a PR merged since then is not listed.
+- People: the summary table and a collapsed section per person, described under [People](#people).
 
 ### PR size
 

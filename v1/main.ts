@@ -7,13 +7,15 @@ import {
 import { createResponseCache, defaultCacheDir } from "./cache.ts";
 import { renderHtml, renderUserHtml } from "./html.ts";
 import { discoverActiveRepos, type RepoNode, repoListSummary, resolveMyRepos } from "./my-repos.ts";
+import { buildPeople, prsCreatedInRange } from "./people.ts";
 import { buildReport } from "./report.ts";
 import {
   buildSearchBases, needsOrgList, type Owner, type RepoRef, repoLabel, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
   showsOwner, teamOrg,
 } from "./scope.ts";
 import {
-  createdQualifier, dayWindow, searchAllInRange, type SearchWindow, splitWindow, type WindowField, windowQualifier,
+  createdBeforeQualifier, createdQualifier, dayWindow, searchAllInRange, type SearchWindow, splitWindow,
+  type WindowField, windowQualifier,
 } from "./search-range.ts";
 import { splitReviewers } from "./team.ts";
 import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
@@ -74,12 +76,20 @@ Options:
   --rubber-stamp-max-hours <h>
                        ...and only if it came within h hours of the PR being
                        ready for review (default ${DEFAULT_RUBBER_STAMP.maxHours})
-  --json <path>        also write raw PRs + aggregates to a JSON file
+  --json <path>        also write raw PRs + aggregates to a JSON file, with
+                       each person's report under "users"
   --html <path>        also write a self-contained HTML report (trends,
-                       review load, author x reviewer pairs, repos, stale PRs)
+                       review load, author x reviewer pairs, repos, stale PRs,
+                       and a collapsed section per person)
   --no-cache           fetch everything from GitHub instead of reusing
                        responses cached in the last hour (still refreshes
                        the cache)
+
+Without --user the output is the team report plus a People section: one row
+per person who authored a PR created in the range or reviewed in the range.
+Reviews on PRs created before --since count there (one extra search for PRs
+created before --since but updated since), never in the team tables.
+
 Token: $GITHUB_TOKEN, else the output of \`gh auth token\`.`;
 
 let args;
@@ -455,7 +465,8 @@ if (import.meta.main && !args.user) {
   const range = dayWindow(since, until);
   const { owners, repoFilter, excludeRepoFilter } = await resolveRunScope(me.login, range, { myRepos: args["my-repos"], repo: args.repo, excludeRepo: args["exclude-repo"] });
   const scope = scopeLabel(owners);
-  console.log(`Hello, ${me.login}. Scope: ${scope}, PRs created ${since}..${until}`);
+  console.log(`Hello, ${me.login}. Scope: ${scope}, PRs created ${since}..${until}, plus a People section`);
+  const label = (r: { owner: string; name: string }) => (showsOwner(owners) ? `${r.owner}/${r.name}` : r.name);
 
   let authorFilter: string[] = args.author;
   // The whole team, before --exclude-author: membership doesn't depend on filtering.
@@ -481,8 +492,10 @@ if (import.meta.main && !args.user) {
     process.exit(1);
   }
   const dateQualifier = ` ${createdQualifier(range)}`;
+  // The older-PRs search (#31) adds `created:<since` to each base: see fetchOlderPRs().
+  const olderQualifier = ` ${createdBeforeQualifier(since)}`;
   for (const base of bases.queries) {
-    const len = base.length + dateQualifier.length;
+    const len = base.length + dateQualifier.length + olderQualifier.length;
     if (len > MAX_QUERY_LENGTH) {
       console.warn(
         `  ! query is ${len} chars, over GitHub's ${MAX_QUERY_LENGTH}-char search limit; ` +
@@ -496,13 +509,18 @@ if (import.meta.main && !args.user) {
   for (const base of bases.queries) {
     for (const pr of await searchRange(base, range)) byId.set(pr.id, pr);
   }
-  const prs = [...byId.values()];
+  const olderPRs = await fetchOlderPRs(bases.queries);
+  for (const pr of olderPRs) if (!byId.has(pr.id)) byId.set(pr.id, pr);
+  const allPRs = [...byId.values()];
+  // The team report counts only PRs created in the range: older PRs feed people's review sections.
+  const prs = prsCreatedInRange(allPRs, since, until);
   const { authors, reviewers, pairs } = aggregate(prs, args["include-bots"]);
   const team = teamMembers ? splitReviewers(reviewers, teamMembers) : null;
 
   const truncated = prs.filter((p) => p.reviewsTruncated).length;
   console.log(
-    `\nFetched ${prs.length} PRs in ${((Date.now() - started) / 1000).toFixed(1)}s` +
+    `\nFetched ${prs.length} PRs created in range, plus ${allPRs.length - prs.length} older PRs for the People ` +
+      `section, in ${((Date.now() - started) / 1000).toFixed(1)}s` +
       (truncated ? ` (${truncated} PRs have >100 reviews; extra ones not counted)` : ""),
   );
 
@@ -668,6 +686,35 @@ if (import.meta.main && !args.user) {
       })),
   );
 
+  // ---- People (#31): one personal report per involved person, from PRs already fetched ----
+  const people = buildPeople(allPRs, {
+    org: scope, since, until,
+    scope: describeScope({ org: scope, repos: repoFilter.map(label), excludeRepos: excludeRepoFilter.map(label) }),
+    includeBots: args["include-bots"],
+    now: new Date(),
+    rubberStamp,
+  });
+  console.log("\n=== People (authored PRs created in range; reviews submitted in range, on PRs created any time) ===");
+  if (people.summary.length) {
+    console.table(people.summary.map((p) => ({
+      person: p.login,
+      authored: p.authored,
+      merged: p.merged,
+      "median 1st review": fmtH(p.medianHoursToFirstReview),
+      "PRs reviewed": p.prsReviewed,
+      approved: p.approved,
+      "changes req.": p.changesRequested,
+      commented: p.commented,
+      "median turnaround": fmtH(p.medianTurnaroundHours),
+    })));
+    console.log(
+      "Sorted by PRs authored plus PRs reviewed. Full per-person tables are in --html and --json. " +
+        "Turnaround runs from ready for review (or creation) to the person's first review on the PR.",
+    );
+  } else {
+    console.log("No matching activity.");
+  }
+
   if (args.json) {
     await Bun.write(
       args.json,
@@ -698,6 +745,7 @@ if (import.meta.main && !args.user) {
           ),
           repos,
           prs,
+          users: people.users,
         },
         null,
         2,
@@ -715,11 +763,35 @@ if (import.meta.main && !args.user) {
       rubberStamp,
       ...(team && args.team && { team: { slug: args.team, inTeam: team.inTeam } }),
     });
-    await Bun.write(args.html, renderHtml(report));
+    await Bun.write(args.html, renderHtml(report, people));
     console.log(`\nWrote ${args.html}`);
   }
 
   printRunSummary();
+}
+
+/**
+ * The extra search behind the People section (#31): PRs in the same scope
+ * **created before `--since`** but **updated since it**, so reviews submitted
+ * in the range on older PRs count toward people's numbers. A PR's last update
+ * is never earlier than a review on it, so `updated:>=<since>` finds every PR
+ * with a review in the range; `created:<since` skips the PRs the main search
+ * already fetched, instead of fetching them twice. The `updated:` window runs
+ * to the end of today (UTC), not `--until`, for the same reason, and goes
+ * through searchRange()'s splitting and the response cache like `created:`.
+ * One search at a time, with a progress line per search.
+ */
+async function fetchOlderPRs(bases: string[]): Promise<PR[]> {
+  const updatedRange = dayWindow(since, until > today ? until : today);
+  const before = createdBeforeQualifier(since);
+  const byId = new Map<string, PR>();
+  console.log(`\nFetching older PRs (created before ${since}, updated since) for people's review sections...`);
+  for (const [i, base] of bases.entries()) {
+    console.log(`  [${i + 1}/${bases.length}] ${byId.size} older PRs so far`);
+    for (const pr of await searchRange(`${base} ${before}`, updatedRange, "updated")) byId.set(pr.id, pr);
+  }
+  console.log(`  ${byId.size} older PRs in all`);
+  return [...byId.values()];
 }
 
 /** Cache hits and the last GraphQL rate limit seen, at the end of every run. */

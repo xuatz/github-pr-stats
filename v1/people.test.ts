@@ -1,0 +1,226 @@
+// Consumer: main.ts's default run (no --user), the full report of #31: the
+// team report plus a People section (console, --html, --json).
+import { describe, expect, test } from "bun:test";
+import { aggregate, type PR, type Review } from "./aggregate.ts";
+import { renderHtml } from "./html.ts";
+import { buildPeople, byActivity, involvedUsers, type PersonSummary, prsCreatedInRange } from "./people.ts";
+import { buildReport } from "./report.ts";
+import { createdBeforeQualifier } from "./search-range.ts";
+import { buildUserReport } from "./user-report.ts";
+
+// PRs in the shape searchPRs() builds, as in aggregate.test.ts.
+let nextNumber = 100;
+function pr(author: string, fields: Partial<PR> = {}): PR {
+  const number = nextNumber++;
+  return {
+    id: `PR_kwDOAbc${number}`,
+    repo: "web",
+    number,
+    title: `Change ${number}`,
+    url: `https://github.com/acme/web/pull/${number}`,
+    author,
+    isBot: false,
+    state: "OPEN",
+    createdAt: "2026-11-02T09:00:00Z",
+    mergedAt: null,
+    reviewsTruncated: false,
+    reviews: [],
+    isDraft: false,
+    readyForReviewAt: null,
+    mergedBy: null,
+    comments: [],
+    commentsTruncated: false,
+    additions: 30,
+    deletions: 10,
+    changedFiles: 2,
+    ...fields,
+  };
+}
+
+const review = (author: string, state: Review["state"], submittedAt: string, isBot = false): Review =>
+  ({ author, isBot, state, submittedAt });
+
+const range = { since: "2026-11-01", until: "2026-11-30" };
+const opts = {
+  org: "acme", ...range, scope: "all repos in acme", includeBots: false, now: new Date("2026-12-10T12:00:00Z"),
+};
+const reportOpts = { scope: "acme", ...range, includeBots: false, now: opts.now, timeZone: "UTC" };
+
+describe("involved users", () => {
+  const prs = () => [
+    pr("alice", {
+      reviews: [review("bob", "APPROVED", "2026-11-02T10:00:00Z"), review("ci[bot]", "COMMENTED", "2026-11-02T10:00:00Z", true)],
+      comments: [{ author: "carol", isBot: false }], // a commenter who never reviewed
+    }),
+    pr("dependabot[bot]", { isBot: true, reviews: [review("dave", "APPROVED", "2026-11-03T10:00:00Z")] }),
+    // An older PR: its author isn't involved, but erin's review in the range is.
+    pr("frank", { createdAt: "2026-09-01T00:00:00Z", reviews: [review("erin", "COMMENTED", "2026-11-05T00:00:00Z")] }),
+    // A review before the range doesn't make gina involved.
+    pr("Alice", { reviews: [review("gina", "APPROVED", "2026-10-30T00:00:00Z")] }),
+  ];
+
+  test("authors of PRs created in range plus reviewers in range; commenters and bots left out", () => {
+    expect(involvedUsers(prs(), { ...range, includeBots: false }).sort()).toEqual(["alice", "bob", "erin"]);
+  });
+
+  test("logins are de-duplicated case-insensitively", () => {
+    const users = involvedUsers(prs(), { ...range, includeBots: false });
+    expect(users.filter((u) => u.toLowerCase() === "alice")).toHaveLength(1);
+  });
+
+  test("--include-bots brings bot authors and reviewers (and reviews on bot PRs) in", () => {
+    expect(involvedUsers(prs(), { ...range, includeBots: true }).sort())
+      .toEqual(["alice", "bob", "ci[bot]", "dave", "dependabot[bot]", "erin"]);
+  });
+});
+
+describe("older PRs", () => {
+  const inRange = () => [
+    pr("alice", {
+      createdAt: "2026-11-02T09:00:00Z", state: "MERGED", mergedAt: "2026-11-03T00:00:00Z",
+      reviews: [review("bob", "APPROVED", "2026-11-02T12:00:00Z")],
+    }),
+    pr("bob", { createdAt: "2026-11-20T09:00:00Z", reviews: [review("carol", "CHANGES_REQUESTED", "2026-11-21T00:00:00Z")] }),
+  ];
+  // Created before --since, reviewed in the range (and once before it).
+  const older = () => [
+    pr("dave", {
+      createdAt: "2026-10-01T09:00:00Z", state: "MERGED", mergedAt: "2026-11-10T00:00:00Z",
+      reviews: [review("bob", "COMMENTED", "2026-10-02T00:00:00Z"), review("bob", "APPROVED", "2026-11-09T00:00:00Z"),
+        review("carol", "APPROVED", "2026-11-09T01:00:00Z")],
+    }),
+  ];
+
+  test("count toward review sections only", () => {
+    const people = buildPeople([...inRange(), ...older()], opts);
+    expect(Object.keys(people.users).sort()).toEqual(["alice", "bob", "carol"]); // dave authored only the older PR
+    const bob = people.users.bob;
+    expect(bob.authored.opened).toBe(1);
+    expect(bob.reviews.prsReviewed).toBe(2);
+    expect(bob.reviews.byState).toEqual({ approved: 2, changesRequested: 0, commented: 0, dismissed: 0 });
+    // bob's first review on the older PR was before the range: no turnaround from it.
+    expect(bob.reviews.prs.find((p) => p.author === "dave")?.turnaroundHours).toBeNull();
+    expect(people.users.carol.reviews.prsReviewed).toBe(2);
+  });
+
+  test("leave the team tables unchanged", () => {
+    const created = inRange();
+    const team = prsCreatedInRange([...older(), ...created], range.since, range.until);
+    expect(team).toEqual(created);
+    expect(aggregate(team, false)).toEqual(aggregate(created, false));
+    const strip = (r: ReturnType<typeof buildReport>) => JSON.parse(JSON.stringify(r));
+    expect(strip(buildReport(team, reportOpts))).toEqual(strip(buildReport(created, reportOpts)));
+  });
+
+  test("the older-PRs search qualifier starts at --since, UTC", () => {
+    expect(createdBeforeQualifier("2026-11-01")).toBe("created:<2026-11-01T00:00:00Z");
+  });
+});
+
+describe("People summary", () => {
+  test("is sorted by authored plus PRs reviewed, then login", () => {
+    const people = buildPeople([
+      pr("zoe"), pr("zoe"), pr("zoe"),
+      pr("amy", { reviews: [review("zoe", "APPROVED", "2026-11-03T00:00:00Z")] }),
+      pr("bea", { reviews: [review("amy", "APPROVED", "2026-11-03T00:00:00Z")] }),
+      pr("cal"),
+    ], opts);
+    expect(people.summary.map((p) => [p.login, p.activity])).toEqual([
+      ["zoe", 4], ["amy", 2], ["bea", 1], ["cal", 1],
+    ]);
+    expect(Object.keys(people.users)).toEqual(["zoe", "amy", "bea", "cal"]);
+  });
+
+  test("byActivity breaks ties by login, case-insensitively", () => {
+    const row = (login: string, activity: number) => ({ login, activity }) as PersonSummary;
+    expect([row("b", 1), row("A", 1), row("c", 2)].sort(byActivity).map((r) => r.login)).toEqual(["c", "A", "b"]);
+  });
+
+  test("has no rubber-stamp column, and approvals count as plain approvals", () => {
+    // 200 lines approved 10 minutes after creation: a possible rubber stamp, flagged on the PR only.
+    const people = buildPeople([
+      pr("alice", { additions: 150, deletions: 50, reviews: [review("bob", "APPROVED", "2026-11-02T09:10:00Z")] }),
+    ], opts);
+    const bob = people.summary.find((p) => p.login === "bob")!;
+    expect(Object.keys(bob).some((k) => /rubber|stamp/i.test(k))).toBe(false);
+    expect(bob.approved).toBe(1);
+    expect(people.users.alice.authored.prs[0].possibleRubberStamp).toBe(true);
+  });
+});
+
+describe("HTML People section", () => {
+  const prs = () => [
+    pr("alice", { reviews: [review("<b>bob</b>", "APPROVED", "2026-11-02T10:00:00Z")] }),
+    pr("carol", { additions: 150, deletions: 50, reviews: [review("alice", "APPROVED", "2026-11-02T09:10:00Z")] }),
+  ];
+  const html = () => {
+    const all = prs();
+    return renderHtml(buildReport(prsCreatedInRange(all, range.since, range.until), reportOpts), buildPeople(all, opts));
+  };
+  const people = (h: string) => h.slice(h.indexOf('<section id="people">'));
+
+  test("each person has a collapsed section, linked from the summary table", () => {
+    const h = people(html());
+    for (const login of ["alice", "carol"]) {
+      expect(h).toContain(`<details class="person" id="p-${login}">`);
+      expect(h).toContain(`<a href="#p-${login}">${login}</a>`);
+    }
+    expect(h).toContain('<details class="person" id="p-&lt;b&gt;bob&lt;/b&gt;">');
+    expect(h).not.toContain("<b>bob</b>");
+    expect(h).not.toMatch(/<details[^>]*\bopen\b/);
+    // Sections follow the summary's activity order.
+    const order = [...h.matchAll(/<details class="person" id="p-([^"]+)"/g)].map((m) => m[1]);
+    expect(order).toEqual(["alice", "&lt;b&gt;bob&lt;/b&gt;", "carol"]);
+  });
+
+  test("the nav links to it, and it isn't there without people", () => {
+    expect(html()).toContain('<a href="#people">People</a>');
+    const plain = renderHtml(buildReport(prs(), reportOpts));
+    expect(plain).not.toContain('id="people"');
+  });
+
+  test("never attributes a rubber stamp to a reviewer", () => {
+    const h = people(html());
+    const alice = h.slice(h.indexOf('id="p-alice"'), h.indexOf("</details>", h.indexOf('id="p-alice"')));
+    expect(alice).toContain("Reviews submitted in range");
+    expect(alice).not.toMatch(/rubber/i);
+    expect(h).not.toMatch(/<th[^>]*>[^<]*rubber/i);
+  });
+
+  test("stays compact at ~250 people and 5k PRs", () => {
+    const logins = Array.from({ length: 250 }, (_, i) => `user${i}`);
+    const many = Array.from({ length: 5000 }, (_, i) =>
+      pr(logins[i % 250], {
+        createdAt: `2026-11-${String(1 + (i % 28)).padStart(2, "0")}T09:00:00Z`,
+        title: `A reasonably descriptive pull request title number ${i}`,
+        reviews: [
+          review(logins[(i + 1) % 250], "COMMENTED", `2026-11-${String(1 + (i % 28)).padStart(2, "0")}T12:00:00Z`),
+          review(logins[(i + 2) % 250], "APPROVED", `2026-11-${String(1 + (i % 28)).padStart(2, "0")}T13:00:00Z`),
+        ],
+      })
+    );
+    const p = buildPeople(many, opts);
+    expect(p.summary).toHaveLength(250);
+    const h = renderHtml(buildReport(many, reportOpts), p);
+    // 15k table rows (5k authored + 10k reviewed); the CSS and notes appear once.
+    expect(h.length).toBeLessThan(6_000_000);
+    expect(h.split("<style>").length).toBe(2);
+    expect(h.split("Review requests aren&#39;t fetched").length).toBe(2);
+  });
+});
+
+describe("JSON users", () => {
+  test("maps each login to its personal report, as buildUserReport builds it", () => {
+    const prs = [
+      pr("alice", { reviews: [review("bob", "APPROVED", "2026-11-02T10:00:00Z")] }),
+      pr("bob", { createdAt: "2026-10-01T00:00:00Z", reviews: [review("alice", "COMMENTED", "2026-11-04T00:00:00Z")] }),
+    ];
+    const json = JSON.parse(JSON.stringify({ users: buildPeople(prs, opts).users }));
+    expect(Object.keys(json.users).sort()).toEqual(["alice", "bob"]);
+    for (const login of ["alice", "bob"]) {
+      expect(json.users[login]).toEqual(JSON.parse(JSON.stringify(buildUserReport(prs, { ...opts, login }))));
+      expect(Object.keys(json.users[login])).toEqual(expect.arrayContaining(["login", "authored", "reviews"]));
+    }
+    expect(json.users.alice.reviews.prsReviewed).toBe(1); // on bob's older PR
+  });
+});

@@ -4,6 +4,7 @@
 // (logins, titles, repo names, org/team) goes through esc().
 
 import { followOnShare, median, SIZE_BUCKETS, sortedApprovers } from "./aggregate.ts";
+import type { People } from "./people.ts";
 import { type Report, STALE_OPEN_DAYS } from "./report.ts";
 import { STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
 
@@ -360,14 +361,52 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--muted)}
 .heatmap .cell.dark{color:#fff}
 .heatmap th.vert{vertical-align:bottom;height:120px;padding:4px 2px}.heatmap th.vert span{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap}
 sup{font-size:.65em;margin-left:1px}
+.person{border-top:1px solid var(--grid);padding-top:4px}.person summary{color:var(--fg)}.person:target summary{background:var(--surface)}
+.person h3{font-size:.95rem;margin:12px 0 4px}.person p{margin:4px 0}
 `;
 
-export function renderHtml(r: Report): string {
+/** The anchor of one person's section in the People section. */
+const personId = (login: string) => `p-${login.toLowerCase()}`;
+
+/**
+ * The full report's People section (#31): a summary table, most active first,
+ * whose rows link to each person's collapsed section further down. The notes
+ * that `renderUserHtml` repeats per section are said once here, so the page
+ * stays reasonable at ~250 people.
+ */
+function peopleSection(r: Report, people: People) {
+  const rows = people.summary.map((p) => [
+    `<a href="#${esc(encodeURIComponent(personId(p.login)))}">${esc(p.login)}</a>`,
+    String(p.authored), String(p.merged), fmtH(p.medianHoursToFirstReview), String(p.prsReviewed),
+    String(p.approved), String(p.changesRequested), String(p.commented), fmtH(p.medianTurnaroundHours),
+  ]);
+  const sections = people.summary.map((p) => {
+    const u = people.users[p.login];
+    return `<details class="person" id="${esc(personId(p.login))}"><summary><strong>${esc(p.login)}</strong> · ` +
+      `${p.authored} authored, ${p.prsReviewed} reviewed</summary>${personSections(u, "compact")}</details>`;
+  }).join("\n");
+  return `<section id="people"><h2>People</h2>` +
+    `<p class="muted">Everyone who authored a PR created in the range or submitted a review in the range on a PR ` +
+    `in scope${r.includeBots ? "" : ", bots left out"}. Commenters who never reviewed aren't listed. ` +
+    `Reviews count when they were submitted in the range, including on PRs created before it; ` +
+    `those older PRs count only here, never in the tables above. Sorted by activity: PRs authored plus PRs reviewed.</p>` +
+    `<p class="muted">${esc(TURNAROUND_NOTE)} Possible rubber stamps are flagged per PR, never per person.</p>` +
+    (rows.length
+      ? table(["Person", "Authored", "Merged", "Median 1st review", "PRs reviewed", "Approved", "Changes req.",
+        "Commented", "Median turnaround"], rows, [1, 2, 3, 4, 5, 6, 7, 8]) +
+        `<h3>Each person</h3><p class="muted">Click a name to expand.</p>${sections}`
+      : `<p>No matching activity.</p>`) +
+    `</section>`;
+}
+
+/** The team report; with `people` (the default run, #31) it ends with the People section. */
+export function renderHtml(r: Report, people?: People): string {
   const scope = r.team ? `team ${esc(r.team.slug)} in ${esc(r.scope)}` : esc(r.scope);
   const sections: [string, string][] = [
     ["headline", "Headline"], ["trends", "Weekly trends"], ["timing", "Review timing"], ["load", "Review load"],
     ["pairings", "Author × reviewer"], ["repos", "Repos"], ["rubber-stamps", "Rubber-stamp approvals"],
     ["approvals", "Follow-on approvals"], ["stale", "Stale open PRs"],
+    ...(people ? [["people", "People"] as [string, string]] : []),
   ];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -387,6 +426,7 @@ ${repos(r)}
 ${rubberStamps(r)}
 ${approvals(r)}
 ${stale(r)}
+${people ? peopleSection(r, people) : ""}
 </main></body></html>
 `;
 }
@@ -401,55 +441,81 @@ const tiles = (items: [string, string, string][]) =>
 const prLink = (p: { url: string; repo: string; number: number }) =>
   `<a href="${esc(p.url)}">${esc(p.repo)}#${p.number}</a>`;
 
-function userAuthored(r: UserReport) {
+/**
+ * How a person's two sections render. `full` is the `--user` page: section
+ * ids, tiles and the explanatory notes. `compact` is one person inside the
+ * full report's People section, repeated ~250 times: a one-line summary per
+ * section and no notes, which the People section says once.
+ */
+type PersonStyle = "full" | "compact";
+
+function userAuthored(r: UserReport, style: PersonStyle) {
   const a = r.authored;
+  const full = style === "full";
   const flagged = a.prs.some((p) => p.possibleRubberStamp);
-  const body = a.prs.length
+  const summary = full
     ? tiles([
       ["PRs opened", String(a.opened), `${a.merged} merged so far`],
       ["Median time to first review", fmtH(a.medianHoursToFirstReview), "from ready for review"],
-    ]) +
+    ])
+    : `<p>Opened ${a.opened}, merged ${a.merged} so far, median time to first review ${fmtH(a.medianHoursToFirstReview)}.</p>`;
+  const body = a.prs.length
+    ? summary +
       table(["PR", "Title", "Final PR size (lines)", "Time to first review", "State"],
         a.prs.map((p) => [
           prLink(p),
           esc(p.title) + (p.possibleRubberStamp ? ` <span class="muted">(possible rubber-stamp approval)</span>` : ""),
           String(p.finalLines), p.hoursToFirstReview === null ? "" : fmtH(p.hoursToFirstReview), p.state,
         ]), [2, 3]) +
-      (flagged
+      (flagged && full
         ? `<p class="muted">A possible rubber-stamp approval flags the PR: its first approval came within ` +
           `${esc(r.rubberStamp.maxHours)}h on a final PR size over ${esc(r.rubberStamp.minLines)} lines. ` +
           `Elapsed time only, not a verdict.</p>`
         : "")
     : `<p>No matching activity.</p>`;
-  return `<section id="authored"><h2>PRs created in range</h2>` +
-    `<p class="muted">PRs ${esc(r.login)} opened from ${esc(r.since)} to ${esc(r.until)}. Merged counts merges up to now.</p>` +
-    body + `</section>`;
+  return full
+    ? `<section id="authored"><h2>PRs created in range</h2>` +
+      `<p class="muted">PRs ${esc(r.login)} opened from ${esc(r.since)} to ${esc(r.until)}. Merged counts merges up to now.</p>` +
+      body + `</section>`
+    : `<h3>PRs created in range</h3>${body}`;
 }
 
-function userReviews(r: UserReport) {
+function userReviews(r: UserReport, style: PersonStyle) {
   const v = r.reviews;
   const s = v.byState;
+  const full = style === "full";
   const states = `${s.approved} approved, ${s.changesRequested} changes requested, ${s.commented} commented` +
     (s.dismissed ? `, ${s.dismissed} dismissed` : "");
-  const body = v.prs.length
+  const summary = full
     ? tiles([
       ["PRs reviewed", String(v.prsReviewed), states],
       ["Median review turnaround", fmtH(v.medianTurnaroundHours), "to their first review on each PR"],
       ["Leading approvals", String(v.leadingApprovals), `${v.followOnApprovals} follow-on`],
-    ]) +
+    ])
+    : `<p>${v.prsReviewed} PRs reviewed: ${states}. Median turnaround ${fmtH(v.medianTurnaroundHours)}. ` +
+      `Approvals: ${v.leadingApprovals} leading, ${v.followOnApprovals} follow-on.</p>`;
+  const body = v.prs.length
+    ? summary +
       table(["PR", "Title", "Author", "Their reviews", "Turnaround", "Clock started at"],
         v.prs.map((p) => [
           prLink(p), esc(p.title), esc(p.author), esc(p.states.map((x) => STATE_LABEL[x]).join(", ")),
           p.turnaroundHours === null ? `<span class="muted">first review before range</span>` : fmtH(p.turnaroundHours),
           p.startEvent ?? "–",
         ]), [4]) +
-      `<p class="muted">${esc(TURNAROUND_NOTE)} Every review counts in the totals; only the first on each PR gives a turnaround.</p>`
+      (full
+        ? `<p class="muted">${esc(TURNAROUND_NOTE)} Every review counts in the totals; only the first on each PR gives a turnaround.</p>`
+        : "")
     : `<p>No matching activity.</p>`;
-  return `<section id="reviews"><h2>Reviews submitted in range</h2>` +
-    `<p class="muted">Reviews ${esc(r.login)} submitted from ${esc(r.since)} to ${esc(r.until)} on other people's PRs, ` +
-    `including PRs created before the range.</p>` +
-    body + `</section>`;
+  return full
+    ? `<section id="reviews"><h2>Reviews submitted in range</h2>` +
+      `<p class="muted">Reviews ${esc(r.login)} submitted from ${esc(r.since)} to ${esc(r.until)} on other people's PRs, ` +
+      `including PRs created before the range.</p>` +
+      body + `</section>`
+    : `<h3>Reviews submitted in range</h3>${body}`;
 }
+
+/** One person's report: the shared renderer behind `renderUserHtml` and the full report's People section. */
+const personSections = (r: UserReport, style: PersonStyle) => userAuthored(r, style) + userReviews(r, style);
 
 /** The `--user` personal report as one self-contained page, in the same style as `renderHtml`. */
 export function renderUserHtml(r: UserReport): string {
@@ -462,8 +528,7 @@ export function renderUserHtml(r: UserReport): string {
 <p class="muted">${esc(r.since)} to ${esc(r.until)}, ${esc(r.scope)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.generatedAt.slice(0, 16).replace("T", " "))} UTC.
 A <em>review</em> is a review formally submitted by someone other than the PR's author.</p>
 <nav><a href="#authored">PRs created in range</a><a href="#reviews">Reviews submitted in range</a></nav></header>
-${userAuthored(r)}
-${userReviews(r)}
+${personSections(r, "full")}
 </main></body></html>
 `;
 }

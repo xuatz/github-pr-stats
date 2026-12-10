@@ -22,6 +22,13 @@ export const dayWindow = (since: string, until: string): SearchWindow => ({
 export const createdQualifier = (w: SearchWindow) => `created:${w.from}..${w.to}`;
 
 /**
+ * `created:<YYYY-MM-DDT00:00:00Z`: PRs created before `--since` (UTC). The
+ * full report's older-PRs search (#31) adds it to an `updated:` window, so it
+ * skips the PRs the `created:` search already fetched.
+ */
+export const createdBeforeQualifier = (since: string) => `created:<${since}T00:00:00Z`;
+
+/**
  * Which PR timestamp a search window ranges over. `updated` serves the
  * `--user` reviewed-by search (`updated:>=<since>`, bounded at the end of
  * today so it can be split). Splitting works the same for both: GitHub treats
