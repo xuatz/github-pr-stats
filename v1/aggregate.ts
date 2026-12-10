@@ -223,16 +223,17 @@ export function classifyApprovals(
 }
 
 export type ApproverStats = {
-  /** Leading plus follow-on approvals: one per PR. Rubber stamps are left out. */
+  /** Every counted approval: one per PR, rubber stamps included. */
   approvals: number;
+  /** Possible **Rubber-stamp approvals** this reviewer gave. */
+  rubberStamps: number;
   leading: number;
   followOn: number;
 };
 
 /**
- * Leading and follow-on approvals per reviewer. Rubber stamps are skipped
- * entirely, so nothing here (not even a difference of columns, or a row of
- * zeros) attributes a rubber stamp to a person.
+ * Approvals per reviewer, sorted into possible rubber stamps, leading and
+ * follow-on approvals (see classifyApprovals).
  */
 export function approverStats(
   prs: PR[],
@@ -242,22 +243,30 @@ export function approverStats(
   const approvers: Record<string, ApproverStats> = {};
   for (const pr of countedPRs(prs, includeBots)) {
     for (const { approval, kind } of classifyApprovals(pr, includeBots, t)) {
-      if (kind === "rubber-stamp") continue;
-      const s = (approvers[approval.author!] ??= { approvals: 0, leading: 0, followOn: 0 });
+      const s = (approvers[approval.author!] ??= { approvals: 0, rubberStamps: 0, leading: 0, followOn: 0 });
       s.approvals++;
-      if (kind === "leading") s.leading++;
+      if (kind === "rubber-stamp") s.rubberStamps++;
+      else if (kind === "leading") s.leading++;
       else s.followOn++;
     }
   }
   return approvers;
 }
 
-/** Follow-on approvals as a share of a reviewer's leading plus follow-on approvals. */
-export const followOnShare = (s: ApproverStats) => (s.approvals ? s.followOn / s.approvals : null);
+/** Possible rubber stamps as a share of all of a reviewer's approvals. */
+export const rubberStampShare = (s: ApproverStats) => (s.approvals ? s.rubberStamps / s.approvals : null);
 
-/** Approvers by approvals, most first, then by login. */
+/** Follow-on approvals as a share of a reviewer's leading plus follow-on approvals. */
+export const followOnShare = (s: ApproverStats) => {
+  const real = s.leading + s.followOn;
+  return real ? s.followOn / real : null;
+};
+
+/** Approvers by possible rubber stamps, most first, then by approvals, then by login. */
 export const sortedApprovers = (approvers: Record<string, ApproverStats>) =>
-  Object.entries(approvers).sort(([a, x], [b, y]) => y.approvals - x.approvals || a.localeCompare(b));
+  Object.entries(approvers).sort(([a, x], [b, y]) =>
+    y.rubberStamps - x.rubberStamps || y.approvals - x.approvals || a.localeCompare(b)
+  );
 
 function unreviewedBucket(pr: PR, includeBots: boolean): keyof UnreviewedSplit {
   const commentedByOther = pr.comments.some(

@@ -136,14 +136,15 @@ describe("People summary", () => {
     expect([row("b", 1), row("A", 1), row("c", 2)].sort(byActivity).map((r) => r.login)).toEqual(["c", "A", "b"]);
   });
 
-  test("has no rubber-stamp column, and approvals count as plain approvals", () => {
-    // 200 lines approved 10 minutes after creation: a possible rubber stamp, flagged on the PR only.
+  test("counts each person's possible rubber-stamp approvals", () => {
+    // 200 lines approved 10 minutes after creation: a possible rubber stamp by bob.
     const people = buildPeople([
       pr("alice", { additions: 150, deletions: 50, reviews: [review("bob", "APPROVED", "2026-11-02T09:10:00Z")] }),
     ], opts);
     const bob = people.summary.find((p) => p.login === "bob")!;
-    expect(Object.keys(bob).some((k) => /rubber|stamp/i.test(k))).toBe(false);
     expect(bob.approved).toBe(1);
+    expect(bob.rubberStamps).toBe(1);
+    expect(people.summary.find((p) => p.login === "alice")!.rubberStamps).toBe(0);
     expect(people.users.alice.authored.prs[0].possibleRubberStamp).toBe(true);
   });
 });
@@ -179,12 +180,12 @@ describe("HTML People section", () => {
     expect(plain).not.toContain('id="people"');
   });
 
-  test("never attributes a rubber stamp to a reviewer", () => {
+  test("shows each person's possible rubber stamps", () => {
     const h = people(html());
+    expect(h).toMatch(/<th[^>]*>Rubber stamps<\/th>/);
     const alice = h.slice(h.indexOf('id="p-alice"'), h.indexOf("</details>", h.indexOf('id="p-alice"')));
     expect(alice).toContain("Reviews submitted in range");
-    expect(alice).not.toMatch(/rubber/i);
-    expect(h).not.toMatch(/<th[^>]*>[^<]*rubber/i);
+    expect(alice).toContain("1 possible rubber stamps");
   });
 
   test("stays compact at ~250 people and 5k PRs", () => {

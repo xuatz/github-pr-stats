@@ -77,10 +77,9 @@ export type UserReport = {
     /** Every review in the range, not distinct PRs. */
     byState: ReviewStateCounts;
     medianTurnaroundHours: number | null;
-    /**
-     * **Leading** / **Follow-on approvals** given in the range. Rubber stamps
-     * are skipped, never counted or shown per person.
-     */
+    /** Possible **Rubber-stamp approvals** the person gave in the range. */
+    rubberStampApprovals: number;
+    /** **Leading** / **Follow-on approvals** given in the range. */
     leadingApprovals: number;
     followOnApprovals: number;
     prs: ReviewedPR[];
@@ -133,7 +132,7 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
   // ---- reviews ----
   const byState: ReviewStateCounts = { approved: 0, changesRequested: 0, commented: 0, dismissed: 0 };
   const reviewedPRs: ReviewedPR[] = [];
-  let leadingApprovals = 0, followOnApprovals = 0;
+  let rubberStampApprovals = 0, leadingApprovals = 0, followOnApprovals = 0;
   for (const pr of unique) {
     if (isUser(pr.author)) continue; // a Review is by someone other than the author
     const mine = pr.reviews
@@ -150,9 +149,9 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
     }
     for (const { approval, kind } of classifyApprovals(pr, includeBots, rubberStamp)) {
       if (!isUser(approval.author) || !inRange(approval.submittedAt!)) continue;
-      if (kind === "leading") leadingApprovals++;
-      else if (kind === "follow-on") followOnApprovals++;
-      // Rubber stamps are flagged per PR, never per person: skipped here.
+      if (kind === "rubber-stamp") rubberStampApprovals++;
+      else if (kind === "leading") leadingApprovals++;
+      else followOnApprovals++;
     }
 
     const firstAt = mine[0].submittedAt!;
@@ -183,6 +182,7 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
       medianTurnaroundHours: median(
         reviewedPRs.map((p) => p.turnaroundHours).filter((h): h is number => h !== null),
       ),
+      rubberStampApprovals,
       leadingApprovals,
       followOnApprovals,
       prs: reviewedPRs,

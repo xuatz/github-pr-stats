@@ -42,7 +42,7 @@ export function involvedUsers(prs: PR[], o: { since: string; until: string; incl
   return [...seen.values()];
 }
 
-/** One row of the People summary table. Never has a rubber-stamp column: those are flagged per PR. */
+/** One row of the People summary table. */
 export type PersonSummary = {
   login: string;
   authored: number;
@@ -53,6 +53,8 @@ export type PersonSummary = {
   approved: number;
   changesRequested: number;
   commented: number;
+  /** Possible rubber-stamp approvals given in the range. */
+  rubberStamps: number;
   medianTurnaroundHours: number | null;
   /** Sort key: authored PRs plus distinct PRs reviewed. */
   activity: number;
@@ -67,6 +69,7 @@ export const personSummary = (r: UserReport): PersonSummary => ({
   approved: r.reviews.byState.approved,
   changesRequested: r.reviews.byState.changesRequested,
   commented: r.reviews.byState.commented,
+  rubberStamps: r.reviews.rubberStampApprovals,
   medianTurnaroundHours: r.reviews.medianTurnaroundHours,
   activity: r.authored.opened + r.reviews.prsReviewed,
 });

@@ -46,7 +46,7 @@ With no `--user`, the output is the team report plus a **People** section: a per
 - **Console**: after the team tables, a People table with one row per person: authored PRs, merged, median time to first review, distinct PRs reviewed, approved / changes requested / commented (every review, as in the personal report) and median review turnaround. It's sorted by activity, which is authored PRs plus distinct PRs reviewed, most first, then by login. Full per-person tables are only in `--html` and `--json`.
 - **`--html`**: the team report, then a People section with the same summary table. Each name links to that person's section further down the page. Sections are collapsed (`<details>`), in the same activity order, and click to expand. To keep the file reasonable at a few hundred people and thousands of PRs, each section has only a one-line summary and the two tables; the notes on turnaround and rubber stamps are said once at the top of the section. About 250 people and 5,000 PRs make a file of about 4 MB.
 - **`--json`**: the team report plus `users: { <login>: <personal report> }`, each in the `--user` `--json` shape, in activity order.
-- Rubber stamps are never attributed to a person, in the summary table or the sections: the per-PR flag can appear on a person's authored PRs, as in `--user`.
+- Each person's possible rubber-stamp approvals are counted (the `rubber stamps` column and their section), with the same thresholds as the [approvers table](#rubber-stamp-approvers). The per-PR flag can also appear on a person's authored PRs, as in `--user`.
 
 **The older-PRs search.** The team report fetches the PRs *created* in the range, with their reviews. A review submitted in the range on a PR created before it would be missed, so the run adds one search over the same scope: PRs created before `--since` but updated within the range, as `updated:<since>..<end of today> created:<<since>T00:00:00Z`. A PR's last update is never earlier than a review on it, so every PR with a review in the range was updated in it, and the `updated:` range runs to the end of today (UTC) rather than `--until` for the same reason. The `created:<` qualifier skips the PRs the main search already fetched, so none are fetched twice. It goes through the same range splitting and response cache as the main search, runs one search at a time with a progress line, and the run ends with the usual rate-limit summary.
 
@@ -61,11 +61,11 @@ Measured scale (a real run, December 2026): one org with 5,594 PRs created over 
 The header shows the login, the date range and the repository scope. The report has two sections, and a different date decides what is included in each:
 
 - **PRs created in range**: PRs the person authored whose **creation date** is between `--since` and `--until`, the same rule as the team report. Summary: PRs opened, merged so far (a merge after `--until` still counts) and median time to first review. Each row has repo#number (linked), title, final PR size, time to first review (blank if not reviewed) and state (merged, open or closed). A PR can carry the per-PR possible rubber-stamp flag, because that flag is about the PR.
-- **Reviews submitted in range**: the person's reviews whose **`submittedAt`** is between `--since` and `--until`, on anyone else's PR, including PRs created before the range. Reviews on their own PRs are not reviews (see `GLOSSARY.md`). Summary: distinct PRs reviewed, review counts by state (approved, changes requested, commented, plus dismissed if any; every review counts, not distinct PRs), median review turnaround, and leading and follow-on approvals (see [Leading vs follow-on approvals](#leading-vs-follow-on-approvals)). Each row has repo#number (linked), title, PR author, the person's review states on it, turnaround and what started the clock.
+- **Reviews submitted in range**: the person's reviews whose **`submittedAt`** is between `--since` and `--until`, on anyone else's PR, including PRs created before the range. Reviews on their own PRs are not reviews (see `GLOSSARY.md`). Summary: distinct PRs reviewed, review counts by state (approved, changes requested, commented, plus dismissed if any; every review counts, not distinct PRs), median review turnaround, and leading and follow-on approvals (see [Rubber-stamp approvers](#rubber-stamp-approvers)). Each row has repo#number (linked), title, PR author, the person's review states on it, turnaround and what started the clock.
 
 Turnaround is measured from when the PR started waiting for review (ready for review, or creation for a PR opened ready or reviewed while still a draft: the same clock as time to first review) to the person's **first** review on that PR. Every review counts in the totals, but only the first on each PR gives a turnaround. If their first review on a PR was before `--since`, a later review in the range still counts in the totals, but the PR has no turnaround (it shows as "first review before range"), so the same turnaround isn't counted in two periods. Review requests aren't fetched (#11), so turnaround isn't measured from when the person was asked.
 
-The person's own approvals are never marked as rubber stamps anywhere in the report: rubber stamps are flagged per PR, never per person, and rubber-stamp approvals are simply left out of their leading and follow-on counts. Bot-authored PRs and bot reviews count only with `--include-bots`, as in the team report. When a section has no activity it says "No matching activity" instead of showing an empty table.
+The reviews section counts the person's possible rubber-stamp approvals, leading approvals and follow-on approvals, with the same rules and thresholds as the [approvers table](#rubber-stamp-approvers). Bot-authored PRs and bot reviews count only with `--include-bots`, as in the team report. When a section has no activity it says "No matching activity" instead of showing an empty table.
 
 It runs two searches over the scope: the person's PRs (`author:<login>` with `created:`, as usual), and the PRs they reviewed (`reviewed-by:<login> updated:>=<since>`). A PR's last update is never earlier than any review on it, so every review submitted since `--since` is on a PR updated since then. The `updated:` range runs from `--since` to the end of today (UTC) rather than `--until`, for the same reason, and it goes through the same range splitting and response cache as the `created:` search: GitHub treats `updated:` as a timestamp range just like `created:`, so a window with more than 1,000 hits is halved the same way. A PR updated while the run is going can move to a later window; PRs found twice are counted once.
 
@@ -95,7 +95,7 @@ When some responses came from the cache, the script says how many, and the Graph
 
 `--exclude-author <login>` and `--exclude-repo <name>` (both repeatable; `--exclude-repo` also takes `owner/name`, see [Scope](#scope)) leave out PRs by that author or in that repo, for example one prolific author or a repo that doesn't use reviews, so they don't dominate the totals and medians. On an org-wide search they become `-author:` / `-repo:` search qualifiers, so the excluded PRs are never fetched. With `--team` or `--author` an excluded login is dropped from the author list instead, and with `--repo` an excluded repo is dropped from the repo list. GitHub caps a search query at 256 characters, and over that limit it can return no results without an error, so the script warns when a query is too long. That happens after roughly 7 exclusions of long names.
 
-It prints these tables, then the [People](#people) table: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, possible rubber-stamp approvals, leading vs follow-on approvals per reviewer, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the rubber-stamp list (`rubberStamps`), leading vs follow-on approvals (`approvers`), repo health (`repos`) and each person's report (`users`).
+It prints these tables, then the [People](#people) table: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, approvers (possible rubber stamps, leading and follow-on approvals per reviewer), and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the PRs whose first approval was a possible rubber stamp (`rubberStamps`), the approvers table (`approvers`), repo health (`repos`) and each person's report (`users`).
 
 ### HTML report
 
@@ -107,8 +107,7 @@ It prints these tables, then the [People](#people) table: PR authors, unreviewed
 - Review load: reviews per reviewer and a load-concentration curve (the share of all reviews done by the top N reviewers).
 - Author × reviewer: a heatmap of the top 15 authors and reviewers, and the busiest pairs with whether they review each other.
 - Repos: the repo review health table below, plus review, approval and merge time by final PR size.
-- Possible rubber-stamp approvals: the flagged PR list described under [Rubber-stamp approvals](#rubber-stamp-approvals).
-- Leading and follow-on approvals: the per-reviewer table described under [Leading vs follow-on approvals](#leading-vs-follow-on-approvals).
+- Approvers: the per-reviewer table of possible rubber stamps, leading and follow-on approvals, described under [Rubber-stamp approvers](#rubber-stamp-approvers).
 - Open PRs older than three weeks, measured to the end of `--until` or to now, whichever is earlier. A PR's state is its state now, so with a past `--until` a PR merged since then is not listed.
 - People: the summary table and a collapsed section per person, described under [People](#people).
 
@@ -127,26 +126,24 @@ The buckets are `SIZE_BUCKETS` in `aggregate.ts`.
 
 Time to first approval is the time to the first review in state approved by someone other than the author, with the same clock as time to first review: from ready for review, or from creation for a PR opened ready or approved while still a draft. Comments and change requests before it don't stop the clock. Bot approvals count only with `--include-bots`.
 
-### Rubber-stamp approvals
+### Rubber-stamp approvers
 
-A PR is listed as a possible rubber-stamp approval when its first approval came soon after it started waiting for review and the PR is large. By default that is a final PR size of more than 50 lines and an approval within 1 hour (exactly 50 lines is not flagged; exactly 1 hour is). Change the thresholds with:
+This table shows who is potentially giving out rubber-stamp approvals, and who mostly approves PRs that someone else had already approved properly. Each PR's approvals are taken in the order they were submitted, and each one lands in exactly one group:
 
-- `--rubber-stamp-min-lines <n>`: the PR must be more than `n` lines (default 50).
-- `--rubber-stamp-max-hours <h>`: the first approval must come within `h` hours (default 1; fractions such as `0.5` work).
-
-Each listed PR shows repo#number, title, author, final PR size, files changed and time to first approval. The flag is per PR: the list has no approver, and nothing counts rubber-stamp approvals per reviewer. It measures elapsed time only, so treat it as a prompt to look at the PR and its review context, not as a verdict. The list is printed in the console, is a section in the `--html` report, and is `rubberStamps` in `--json` (`{ thresholds: { minLines, maxHours }, prs: [...] }`).
-
-### Leading vs follow-on approvals
-
-This table shows which reviewers mostly approve PRs that someone else had already approved properly. Each PR's approvals are taken in the order they were submitted, and each one lands in exactly one group:
-
-1. Rubber stamp: it meets the [rubber-stamp](#rubber-stamp-approvals) thresholds, wherever it falls in the order. The thresholds are the same `--rubber-stamp-min-lines` and `--rubber-stamp-max-hours` as the flagged PR list.
+1. Possible rubber stamp: the approval came soon after the PR started waiting for review, and the PR is large. By default that is within 1 hour, on a final PR size of more than 50 lines (exactly 50 lines doesn't count; exactly 1 hour does). It is checked wherever the approval falls in the order.
 2. Follow-on: not a rubber stamp, and someone else had already given an approval on this PR that wasn't a rubber stamp.
 3. Leading: anything else. That's the first real approval, including one that comes after only rubber stamps.
 
+Change the rubber-stamp thresholds with:
+
+- `--rubber-stamp-min-lines <n>`: the PR must be more than `n` lines (default 50).
+- `--rubber-stamp-max-hours <h>`: the approval must come within `h` hours (default 1; fractions such as `0.5` work).
+
 Only reviews in state approved count; dismissed approvals are ignored. If one person approves the same PR twice, only their first approval counts. Approvals by the PR author don't count, and bot approvals count only with `--include-bots`.
 
-The table has one row per reviewer: `approvals` (leading plus follow-on), `leading`, `follow-on` and `follow-on %` (follow-on as a share of those approvals). Rubber stamps are left out of this table entirely, so no output attributes a rubber stamp to a person, not even by subtracting columns. A reviewer whose only approvals were rubber stamps has no row. With `--team` the table gets the same `team` column (`in-team` or `external`) as the reviewer table. It is printed in the console, is a section in the `--html` report, and is `approvers` in `--json` (`{ login: { approvals, leading, followOn, followOnShare, inTeam? } }`).
+The table has one row per reviewer, most possible rubber stamps first (then most approvals): `approvals` (all of them), `rubber stamps`, `rubber-stamp %` (rubber stamps as a share of all their approvals), `leading`, `follow-on` and `follow-on %` (follow-on as a share of leading plus follow-on, so rubber stamps don't dilute it). It measures elapsed time only, so treat a high count as a prompt to look at that reviewer's approvals, not as a verdict. With `--team` the table gets the same `team` column (`in-team` or `external`) as the reviewer table. It is printed in the console, is a section in the `--html` report, and is `approvers` in `--json` (`{ login: { approvals, rubberStamps, leading, followOn, rubberStampShare, followOnShare, inTeam? } }`).
+
+The console and HTML don't list the individual PRs. `--json` keeps the PRs whose first approval was a possible rubber stamp as `rubberStamps` (`{ thresholds: { minLines, maxHours }, prs: [...] }`, each with repo#number, title, author, final PR size, files changed and time to first approval), for looking into a reviewer's approvals.
 
 Known limitation: which commit an approval was made on isn't fetched, so an approval given after new commits were pushed still counts as a follow-on, even though it looked at code the earlier approval didn't.
 

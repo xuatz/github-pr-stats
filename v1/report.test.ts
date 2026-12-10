@@ -216,27 +216,14 @@ describe("rubber-stamp approvals in the report", () => {
     expect(r.rubberStamps.map((p) => p.finalLines)).toEqual([500, 200]);
   });
 
-  test("the HTML section lists flagged PRs as a prompt to look, without an approver column", () => {
+  test("the HTML has no flagged-PR list: the PRs are only in the report data (--json)", () => {
     const html = renderHtml(buildReport(prs(), opts));
-    const section = html.slice(html.indexOf('<section id="rubber-stamps">'), html.indexOf('<section id="approvals">'));
-    expect(section).toContain("Possible rubber-stamp approvals");
-    expect(section).toContain("not as a verdict");
-    expect(section).toContain("Final PR size");
-    expect(section).toContain("Edge &lt;case&gt;");
-    expect(section).not.toMatch(/approver/i);
-    expect(section).not.toContain("carol");
-    expect(section).not.toContain("erin");
+    expect(html).not.toContain('<section id="rubber-stamps">');
     expect(html).toContain("Median 1st approval");
-  });
-
-  test("the HTML section says None when nothing is flagged", () => {
-    const html = renderHtml(buildReport([pr("alice")], opts));
-    const section = html.slice(html.indexOf('<section id="rubber-stamps">'), html.indexOf('<section id="approvals">'));
-    expect(section).toContain("<p>None.</p>");
   });
 });
 
-describe("leading vs follow-on approvals in the report", () => {
+describe("approvers (possible rubber stamps, leading, follow-on) in the report", () => {
   const opts = {
     scope: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
     now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
@@ -256,26 +243,29 @@ describe("leading vs follow-on approvals in the report", () => {
     html.slice(html.indexOf('<section id="approvals">'), html.indexOf('<section id="stale">'));
 
   test("buildReport counts approvals per reviewer with the rubber-stamp thresholds it is given", () => {
-    // bob only gave a rubber stamp, so he gets no row at all: a row of zeros would attribute it to him.
     expect(buildReport(prs(), opts).approvers).toEqual({
-      carol: { approvals: 1, leading: 1, followOn: 0 },
-      "<i>dave</i>": { approvals: 1, leading: 0, followOn: 1 },
+      bob: { approvals: 1, rubberStamps: 1, leading: 0, followOn: 0 },
+      carol: { approvals: 1, rubberStamps: 0, leading: 1, followOn: 0 },
+      "<i>dave</i>": { approvals: 1, rubberStamps: 0, leading: 0, followOn: 1 },
     });
     // With maxHours 0.1 (6 min) bob's approval is no longer a rubber stamp, so he leads.
     expect(buildReport(prs(), { ...opts, rubberStamp: { minLines: 50, maxHours: 0.1 } }).approvers).toEqual({
-      bob: { approvals: 1, leading: 1, followOn: 0 },
-      carol: { approvals: 1, leading: 0, followOn: 1 },
-      "<i>dave</i>": { approvals: 1, leading: 0, followOn: 1 },
+      bob: { approvals: 1, rubberStamps: 0, leading: 1, followOn: 0 },
+      carol: { approvals: 1, rubberStamps: 0, leading: 0, followOn: 1 },
+      "<i>dave</i>": { approvals: 1, rubberStamps: 0, leading: 0, followOn: 1 },
     });
   });
 
-  test("the HTML section has a row per reviewer and no rubber-stamp column", () => {
+  test("the HTML section lists approvers, most possible rubber stamps first, as a prompt to look", () => {
     const html = section(renderHtml(buildReport(prs(), opts)));
-    expect(html).toContain("Leading and follow-on approvals");
+    expect(html).toContain("Approvers: possible rubber stamps");
+    expect(html).toContain("not as a verdict");
+    expect(html).toMatch(/<th[^>]*>Possible rubber stamps<\/th>/);
+    expect(html).toContain("<th scope=\"col\" class=\"num\">Rubber-stamp %</th>");
+    expect(html).toContain("<th scope=\"col\" class=\"num\">Follow-on %</th>");
+    expect(html.indexOf(">bob<")).toBeLessThan(html.indexOf(">carol<"));
     expect(html).toContain("&lt;i&gt;dave&lt;/i&gt;");
     expect(html).not.toContain("<i>dave</i>");
-    expect(html).toContain("<th scope=\"col\" class=\"num\">Follow-on %</th>");
-    expect(html).not.toMatch(/<th[^>]*>[^<]*rubber/i);
     expect(html).toContain("isn't fetched");
     expect(html).not.toContain(">Team<");
   });

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   aggregate, approverStats, classifyApprovals, firstApproval, followOnShare, hoursToFirstApproval, isRubberStamp,
-  type PR, repoHealth, type Review, rubberStampPRs, sizeStats,
+  type PR, repoHealth, type Review, rubberStampPRs, rubberStampShare, sizeStats, sortedApprovers,
 } from "./aggregate.ts";
 
 // PRs in the shape searchPRs() builds and `--json` dumps under "prs".
@@ -511,7 +511,7 @@ describe("leading vs follow-on approvals", () => {
     expect(approverStats([approved([
       review("bob", "APPROVED", "2026-11-02T12:00:00Z"),
       review("bob", "APPROVED", "2026-11-02T14:00:00Z"),
-    ])], false)).toEqual({ bob: { approvals: 1, leading: 1, followOn: 0 } });
+    ])], false)).toEqual({ bob: { approvals: 1, rubberStamps: 0, leading: 1, followOn: 0 } });
   });
 
   test("a dismissed approval is ignored, as are comments and change requests", () => {
@@ -544,7 +544,7 @@ describe("leading vs follow-on approvals", () => {
       .toEqual(["rubber-stamp", "leading"]);
   });
 
-  test("approverStats counts leading and follow-on approvals per reviewer and leaves rubber stamps out", () => {
+  test("approverStats counts each reviewer's possible rubber stamps, leading and follow-on approvals", () => {
     const approvers = approverStats([
       approved([review("bob", "APPROVED", "2026-11-02T09:10:00Z"), review("carol", "APPROVED", "2026-11-02T12:00:00Z")]),
       approved([review("carol", "APPROVED", "2026-11-02T12:00:00Z"), review("bob", "APPROVED", "2026-11-02T13:00:00Z")]),
@@ -553,13 +553,25 @@ describe("leading vs follow-on approvals", () => {
       pr("renovate[bot]", { isBot: true, reviews: [review("bob", "APPROVED", "2026-11-02T12:00:00Z")] }),
     ], false);
     expect(approvers).toEqual({
-      bob: { approvals: 2, leading: 0, followOn: 2 },
-      carol: { approvals: 2, leading: 2, followOn: 0 },
-      dave: { approvals: 1, leading: 1, followOn: 0 },
+      bob: { approvals: 3, rubberStamps: 1, leading: 0, followOn: 2 },
+      carol: { approvals: 2, rubberStamps: 0, leading: 2, followOn: 0 },
+      dave: { approvals: 1, rubberStamps: 0, leading: 1, followOn: 0 },
     });
-    expect(Object.keys(approvers.bob)).not.toContain("rubberStamps");
+    expect(rubberStampShare(approvers.bob)).toBe(1 / 3);
+    expect(rubberStampShare(approvers.carol)).toBe(0);
+    // Follow-on % is out of leading plus follow-on, so rubber stamps don't dilute it.
     expect(followOnShare(approvers.bob)).toBe(1);
     expect(followOnShare(approvers.carol)).toBe(0);
+    expect(followOnShare({ approvals: 2, rubberStamps: 2, leading: 0, followOn: 0 })).toBeNull();
+  });
+
+  test("sortedApprovers puts the most possible rubber stamps first, then most approvals, then login", () => {
+    expect(sortedApprovers({
+      amy: { approvals: 9, rubberStamps: 1, leading: 8, followOn: 0 },
+      bob: { approvals: 3, rubberStamps: 3, leading: 0, followOn: 0 },
+      cat: { approvals: 5, rubberStamps: 1, leading: 4, followOn: 0 },
+      dan: { approvals: 5, rubberStamps: 1, leading: 4, followOn: 0 },
+    }).map(([login]) => login)).toEqual(["bob", "amy", "cat", "dan"]);
   });
 });
 

@@ -3,7 +3,7 @@
 // or external data, charts as inline SVG. Every user-controlled string
 // (logins, titles, repo names, org/team) goes through esc().
 
-import { followOnShare, median, SIZE_BUCKETS, sortedApprovers } from "./aggregate.ts";
+import { followOnShare, median, rubberStampShare, SIZE_BUCKETS, sortedApprovers } from "./aggregate.ts";
 import type { People } from "./people.ts";
 import { type Report, STALE_OPEN_DAYS } from "./report.ts";
 import { STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
@@ -277,38 +277,27 @@ function repos(r: Report) {
     `</section>`;
 }
 
-function rubberStamps(r: Report) {
-  const { minLines, maxHours } = r.rubberStamp;
-  const rows = r.rubberStamps.map((p) => [
-    `<a href="${esc(p.url)}">${esc(p.repo)}#${p.number}</a>`,
-    esc(p.title), esc(p.author), String(p.finalLines), String(p.changedFiles), fmtH(p.hoursToFirstApproval),
-  ]);
-  return `<section id="rubber-stamps"><h2>Possible rubber-stamp approvals</h2>` +
-    `<p class="muted">PRs whose first approval came within ${esc(maxHours)}h of being ready for review, ` +
-    `with a final PR size over ${esc(minLines)} lines. This only measures elapsed time: treat it as a prompt ` +
-    `to look at the PR and its review context, not as a verdict on the review.</p>` +
-    (rows.length
-      ? table(["PR", "Title", "Author", "Final PR size (lines)", "Files changed", "Time to first approval"], rows, [3, 4, 5])
-      : `<p>None.</p>`) +
-    `</section>`;
-}
-
 function approvals(r: Report) {
   const team = r.team;
+  const { minLines, maxHours } = r.rubberStamp;
   const rows = sortedApprovers(r.approvers).map(([login, s]) => [
     esc(login),
     ...(team ? [team.inTeam[login] ? "in-team" : "external"] : []),
-    String(s.approvals), String(s.leading), String(s.followOn), pct(followOnShare(s)),
+    String(s.approvals), String(s.rubberStamps), pct(rubberStampShare(s)),
+    String(s.leading), String(s.followOn), pct(followOnShare(s)),
   ]);
-  return `<section id="approvals"><h2>Leading and follow-on approvals</h2>` +
-    `<p class="muted">Each PR's approvals in the order they were given. A <em>leading</em> approval is the first ` +
-    `one that wasn't a possible rubber stamp; a <em>follow-on</em> approval came after someone else's leading ` +
-    `approval. Only each person's first approval on a PR counts. Possible rubber stamps are left out ` +
-    `of this table: they are flagged per PR above, never per reviewer. Which commit an approval was made on ` +
-    `isn't fetched, so an approval after new commits still counts as a follow-on.</p>` +
+  const nums = team ? [2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6];
+  return `<section id="approvals"><h2>Approvers: possible rubber stamps</h2>` +
+    `<p class="muted">Each reviewer's approvals, most possible rubber stamps first. A <em>possible rubber stamp</em> ` +
+    `is an approval given within ${esc(maxHours)}h of the PR being ready for review, on a PR whose final size is ` +
+    `over ${esc(minLines)} lines. It measures elapsed time only: treat it as a prompt to look at that reviewer's ` +
+    `approvals, not as a verdict. A <em>leading</em> approval is the first on a PR that wasn't a possible rubber ` +
+    `stamp; a <em>follow-on</em> approval came after someone else's leading approval, and follow-on % is out of ` +
+    `leading plus follow-on. Only each person's first approval on a PR counts. Which commit an approval was made ` +
+    `on isn't fetched, so an approval after new commits still counts as a follow-on.</p>` +
     (rows.length
-      ? table(["Reviewer", ...(team ? ["Team"] : []), "Approvals", "Leading", "Follow-on", "Follow-on %"], rows,
-        team ? [2, 3, 4, 5] : [1, 2, 3, 4])
+      ? table(["Reviewer", ...(team ? ["Team"] : []), "Approvals", "Possible rubber stamps", "Rubber-stamp %",
+        "Leading", "Follow-on", "Follow-on %"], rows, nums)
       : `<p>None.</p>`) +
     `</section>`;
 }
@@ -378,7 +367,8 @@ function peopleSection(r: Report, people: People) {
   const rows = people.summary.map((p) => [
     `<a href="#${esc(encodeURIComponent(personId(p.login)))}">${esc(p.login)}</a>`,
     String(p.authored), String(p.merged), fmtH(p.medianHoursToFirstReview), String(p.prsReviewed),
-    String(p.approved), String(p.changesRequested), String(p.commented), fmtH(p.medianTurnaroundHours),
+    String(p.approved), String(p.rubberStamps), String(p.changesRequested), String(p.commented),
+    fmtH(p.medianTurnaroundHours),
   ]);
   const sections = people.summary.map((p) => {
     const u = people.users[p.login];
@@ -390,10 +380,11 @@ function peopleSection(r: Report, people: People) {
     `in scope${r.includeBots ? "" : ", bots left out"}. Commenters who never reviewed aren't listed. ` +
     `Reviews count when they were submitted in the range, including on PRs created before it; ` +
     `those older PRs count only here, never in the tables above. Sorted by activity: PRs authored plus PRs reviewed.</p>` +
-    `<p class="muted">${esc(TURNAROUND_NOTE)} Possible rubber stamps are flagged per PR, never per person.</p>` +
+    `<p class="muted">${esc(TURNAROUND_NOTE)} Rubber stamps: possible rubber-stamp approvals given in the range, ` +
+    `with the same thresholds as the approvers table.</p>` +
     (rows.length
-      ? table(["Person", "Authored", "Merged", "Median 1st review", "PRs reviewed", "Approved", "Changes req.",
-        "Commented", "Median turnaround"], rows, [1, 2, 3, 4, 5, 6, 7, 8]) +
+      ? table(["Person", "Authored", "Merged", "Median 1st review", "PRs reviewed", "Approved", "Rubber stamps",
+        "Changes req.", "Commented", "Median turnaround"], rows, [1, 2, 3, 4, 5, 6, 7, 8, 9]) +
         `<h3>Each person</h3><p class="muted">Click a name to expand.</p>${sections}`
       : `<p>No matching activity.</p>`) +
     `</section>`;
@@ -404,8 +395,7 @@ export function renderHtml(r: Report, people?: People): string {
   const scope = r.team ? `team ${esc(r.team.slug)} in ${esc(r.scope)}` : esc(r.scope);
   const sections: [string, string][] = [
     ["headline", "Headline"], ["trends", "Weekly trends"], ["timing", "Review timing"], ["load", "Review load"],
-    ["pairings", "Author × reviewer"], ["repos", "Repos"], ["rubber-stamps", "Rubber-stamp approvals"],
-    ["approvals", "Follow-on approvals"], ["stale", "Stale open PRs"],
+    ["pairings", "Author × reviewer"], ["repos", "Repos"], ["approvals", "Rubber-stamp approvers"], ["stale", "Stale open PRs"],
     ...(people ? [["people", "People"] as [string, string]] : []),
   ];
   return `<!doctype html>
@@ -423,7 +413,6 @@ ${timing(r)}
 ${load(r)}
 ${pairings(r)}
 ${repos(r)}
-${rubberStamps(r)}
 ${approvals(r)}
 ${stale(r)}
 ${people ? peopleSection(r, people) : ""}
@@ -490,10 +479,13 @@ function userReviews(r: UserReport, style: PersonStyle) {
     ? tiles([
       ["PRs reviewed", String(v.prsReviewed), states],
       ["Median review turnaround", fmtH(v.medianTurnaroundHours), "to their first review on each PR"],
+      ["Possible rubber stamps", String(v.rubberStampApprovals),
+        `approvals within ${r.rubberStamp.maxHours}h on PRs over ${r.rubberStamp.minLines} lines`],
       ["Leading approvals", String(v.leadingApprovals), `${v.followOnApprovals} follow-on`],
     ])
     : `<p>${v.prsReviewed} PRs reviewed: ${states}. Median turnaround ${fmtH(v.medianTurnaroundHours)}. ` +
-      `Approvals: ${v.leadingApprovals} leading, ${v.followOnApprovals} follow-on.</p>`;
+      `Approvals: ${v.rubberStampApprovals} possible rubber stamps, ${v.leadingApprovals} leading, ` +
+      `${v.followOnApprovals} follow-on.</p>`;
   const body = v.prs.length
     ? summary +
       table(["PR", "Title", "Author", "Their reviews", "Turnaround", "Clock started at"],

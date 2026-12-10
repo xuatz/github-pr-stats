@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { Octokit } from "octokit";
 import {
-  aggregate, approverStats, DEFAULT_RUBBER_STAMP, followOnShare, median, type PR, repoHealth, type Review,
+  aggregate, approverStats, DEFAULT_RUBBER_STAMP, followOnShare, rubberStampShare, median, type PR, repoHealth, type Review,
   rubberStampPRs, type RubberStampThresholds, SIZE_BUCKETS, sizeStats, sortedApprovers,
 } from "./aggregate.ts";
 import { createResponseCache, defaultCacheDir } from "./cache.ts";
@@ -632,49 +632,32 @@ if (import.meta.main && !args.user) {
     }),
   );
 
+  // The PR list is kept for --json only; the console and HTML show the approvers.
   const rubberStamps = rubberStampPRs(prs, args["include-bots"], rubberStamp);
-  console.log(
-    `\n=== Possible rubber-stamp approvals (first approval within ${rubberStamp.maxHours}h, ` +
-      `final PR size over ${rubberStamp.minLines} lines) ===`,
-  );
-  if (rubberStamps.length) {
-    console.table(
-      rubberStamps.map((p) => ({
-        PR: `${p.repo}#${p.number}`,
-        title: p.title,
-        author: p.author,
-        "final lines": p.finalLines,
-        files: p.changedFiles,
-        "1st approval": fmtH(p.hoursToFirstApproval),
-        url: p.url,
-      })),
-    );
-  } else {
-    console.log("None.");
-  }
-  console.log(
-    "Elapsed time only: a prompt to look at the PR and its review context, not a verdict on the review.",
-  );
-
   const approvers = approverStats(prs, args["include-bots"], rubberStamp);
-  console.log("\n=== Leading vs follow-on approvals ===");
+  const pctOf = (x: number | null) => (x === null ? "-" : `${Math.round(x * 100)}%`);
+  console.log(
+    `\n=== Approvers: possible rubber stamps (approved within ${rubberStamp.maxHours}h of ready for review, ` +
+      `final PR size over ${rubberStamp.minLines} lines), leading and follow-on ===`,
+  );
   if (Object.keys(approvers).length) {
     console.table(
-      sortedApprovers(approvers).map(([login, s]) => {
-        const share = followOnShare(s);
-        return {
-          reviewer: login,
-          ...(team && { team: team.inTeam[login] ? "in-team" : "external" }),
-          approvals: s.approvals,
-          leading: s.leading,
-          "follow-on": s.followOn,
-          "follow-on %": share === null ? "-" : `${Math.round(share * 100)}%`,
-        };
-      }),
+      sortedApprovers(approvers).map(([login, s]) => ({
+        reviewer: login,
+        ...(team && { team: team.inTeam[login] ? "in-team" : "external" }),
+        approvals: s.approvals,
+        "rubber stamps": s.rubberStamps,
+        "rubber-stamp %": pctOf(rubberStampShare(s)),
+        leading: s.leading,
+        "follow-on": s.followOn,
+        "follow-on %": pctOf(followOnShare(s)),
+      })),
     );
     console.log(
-      "Follow-on: given after someone else's approval that wasn't a possible rubber stamp. " +
-        "Rubber stamps are left out of this table. An approval after new commits still counts as a follow-on.",
+      "Rubber stamp: an approval that meets the thresholds above (change them with --rubber-stamp-min-lines and " +
+        "--rubber-stamp-max-hours). It measures elapsed time only: a prompt to look at the reviewer's approvals, " +
+        "not a verdict. Follow-on: given after someone else's approval that wasn't a rubber stamp; follow-on % is " +
+        "out of leading plus follow-on. An approval after new commits still counts as a follow-on.",
     );
   } else {
     console.log("None.");
@@ -715,6 +698,7 @@ if (import.meta.main && !args.user) {
       "median 1st review": fmtH(p.medianHoursToFirstReview),
       "PRs reviewed": p.prsReviewed,
       approved: p.approved,
+      "rubber stamps": p.rubberStamps,
       "changes req.": p.changesRequested,
       commented: p.commented,
       "median turnaround": fmtH(p.medianTurnaroundHours),
@@ -752,6 +736,7 @@ if (import.meta.main && !args.user) {
             sortedApprovers(approvers).map(([k, v]) => [k, {
               ...v,
               ...(team && { inTeam: team.inTeam[k] }),
+              rubberStampShare: rubberStampShare(v),
               followOnShare: followOnShare(v),
             }]),
           ),
@@ -917,7 +902,8 @@ function printUserReport(r: UserReport) {
       `PRs reviewed ${v.prsReviewed}: ${s.approved} approved, ${s.changesRequested} changes requested, ` +
         `${s.commented} commented${s.dismissed ? `, ${s.dismissed} dismissed` : ""}. ` +
         `Median turnaround ${fmtH(v.medianTurnaroundHours)}. ` +
-        `Approvals: ${v.leadingApprovals} leading, ${v.followOnApprovals} follow-on.`,
+        `Approvals: ${v.rubberStampApprovals} possible rubber stamps, ${v.leadingApprovals} leading, ` +
+        `${v.followOnApprovals} follow-on.`,
     );
     console.table(v.prs.map((p) => ({
       PR: `${p.repo}#${p.number}`,

@@ -29,7 +29,7 @@ Hours from when a pull request started waiting for review (the same start as **T
 _Avoid_: Approval time measured from creation (for draft PRs), time to first review (for approvals)
 
 **Rubber-stamp approval**:
-An approval given soon after a large pull request started waiting for review: by default, on a PR of more than 50 lines (final PR size: additions + deletions as the PR stands now) within 1 hour. It measures elapsed time only, so it is a prompt to look at the PR and its review context, not a verdict on the review. It is flagged per PR, never counted per reviewer.
+An approval given soon after a large pull request started waiting for review: by default, on a PR of more than 50 lines (final PR size: additions + deletions as the PR stands now) within 1 hour. It measures elapsed time only, so it is a prompt to look at the PR and its review context, not a verdict on the review. It is counted per reviewer (who gave it), and a PR whose first approval was one is flagged in `--json`.
 _Avoid_: Bad review, lazy approval
 
 **Leading approval**:
@@ -37,5 +37,5 @@ The first approval on a pull request, in the order approvals were submitted, tha
 _Avoid_: First approval (the first one may be a rubber stamp)
 
 **Follow-on approval**:
-An approval, not a **Rubber-stamp approval**, given after someone else had already given a **Leading approval** on the same pull request. It is counted per reviewer, as a share of their leading plus follow-on approvals; rubber stamps are never counted per reviewer. Which commit an approval was made on isn't fetched, so an approval given after new commits still counts as a follow-on.
+An approval, not a **Rubber-stamp approval**, given after someone else had already given a **Leading approval** on the same pull request. It is counted per reviewer, as a share of their leading plus follow-on approvals. Which commit an approval was made on isn't fetched, so an approval given after new commits still counts as a follow-on.
 _Avoid_: Second approval, redundant approval

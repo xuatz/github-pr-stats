@@ -153,16 +153,15 @@ describe("submitted reviews", () => {
     expect(r.reviews.medianTurnaroundHours).toBeNull();
   });
 
-  test("the user's approvals are never marked as rubber stamps", () => {
+  test("counts the user's possible rubber-stamp approvals", () => {
     // 200 lines approved after 30 minutes: a rubber stamp by the thresholds.
     const prs = [pr("bob", { additions: 200, reviews: [review("alice", "APPROVED", "2026-11-02T09:30:00Z")] })];
     const r = build(prs);
     expect(r.reviews.byState.approved).toBe(1);
+    expect(r.reviews.rubberStampApprovals).toBe(1);
     expect(r.reviews.leadingApprovals).toBe(0);
     expect(r.reviews.followOnApprovals).toBe(0);
-    // Only the thresholds (for the authored-PR flag) mention rubber stamps; nothing about reviews does.
-    expect(JSON.stringify(r.reviews).toLowerCase()).not.toContain("rubber");
-    expect(renderUserHtml(r).toLowerCase()).not.toContain("rubber");
+    expect(renderUserHtml(r)).toContain("Possible rubber stamps");
   });
 
   test("leading and follow-on approvals in the range", () => {
