@@ -1,0 +1,167 @@
+// Consumer of everything here: the `--html` report (html.ts renders these values).
+import { describe, expect, test } from "bun:test";
+import type { PR, Review } from "./aggregate.ts";
+import { renderHtml } from "./html.ts";
+import {
+  buildReport, reportAsOf, reviewerLoad, reviewHourOfDay, reviewPairs, staleOpenPRs, ttfrHistogram,
+  weeklySeries,
+} from "./report.ts";
+
+// PRs in the shape searchPRs() builds, as in aggregate.test.ts.
+let nextNumber = 100;
+function pr(author: string, fields: Partial<PR> = {}): PR {
+  const number = nextNumber++;
+  return {
+    id: `PR_kwDOAbc${number}`,
+    repo: "web",
+    number,
+    title: `Change ${number}`,
+    url: `https://github.com/acme/web/pull/${number}`,
+    author,
+    isBot: false,
+    state: "OPEN",
+    createdAt: "2026-11-02T09:00:00Z",
+    mergedAt: null,
+    reviewsTruncated: false,
+    reviews: [],
+    isDraft: false,
+    readyForReviewAt: null,
+    mergedBy: null,
+    comments: [],
+    commentsTruncated: false,
+    additions: 30,
+    deletions: 10,
+    changedFiles: 2,
+    ...fields,
+  };
+}
+
+function review(author: string, state: Review["state"], submittedAt: string | null, isBot = false): Review {
+  return { author, isBot, state, submittedAt };
+}
+
+const reviewersOf = (counts: Record<string, number>) =>
+  Object.fromEntries(Object.entries(counts).map(([login, n]) => [
+    login, { prsReviewed: new Set(Array.from({ length: n }, (_, i) => `${login}-${i}`)) },
+  ]));
+
+describe("weeklySeries", () => {
+  test("counts opened by creation week and merged by merge week, with each week's median time to first review", () => {
+    const series = weeklySeries([
+      // Monday 2026-11-02 week: opened as a draft, ready at 13:00, reviewed at 15:00 -> 2h.
+      pr("alice", {
+        createdAt: "2026-11-02T09:00:00Z", readyForReviewAt: "2026-11-02T13:00:00Z",
+        state: "MERGED", mergedAt: "2026-11-16T10:00:00Z", mergedBy: "bob",
+        reviews: [review("bob", "APPROVED", "2026-11-02T15:00:00Z")],
+      }),
+      // Sunday 2026-11-08 is still the 11-02 week; reviewed after 6h.
+      pr("bob", {
+        createdAt: "2026-11-08T09:00:00Z",
+        reviews: [review("carol", "COMMENTED", "2026-11-08T15:00:00Z")],
+      }),
+    ], false, "2026-11-01", "2026-11-18");
+
+    expect(series).toEqual([
+      { week: "2026-10-26", opened: 0, merged: 0, medianHoursToFirstReview: null },
+      { week: "2026-11-02", opened: 2, merged: 0, medianHoursToFirstReview: 4 },
+      { week: "2026-11-09", opened: 0, merged: 0, medianHoursToFirstReview: null },
+      { week: "2026-11-16", opened: 0, merged: 1, medianHoursToFirstReview: null },
+    ]);
+  });
+});
+
+test("ttfrHistogram puts a value on a bin edge in the higher bin", () => {
+  expect(ttfrHistogram([0.5, 1, 23.9, 24, 200])).toEqual([
+    { label: "<1h", count: 1 },
+    { label: "1–4h", count: 1 },
+    { label: "4–8h", count: 0 },
+    { label: "8–24h", count: 1 },
+    { label: "1–3d", count: 1 },
+    { label: "3–7d", count: 0 },
+    { label: "7d+", count: 1 },
+  ]);
+});
+
+test("reviewHourOfDay counts only Reviews, in the given time zone", () => {
+  const hours = reviewHourOfDay([
+    pr("alice", {
+      reviews: [
+        review("bob", "APPROVED", "2026-11-02T01:30:00Z"), // 10:30 in Tokyo
+        review("alice", "COMMENTED", "2026-11-02T02:00:00Z"), // author's own reply
+        review("carol", "PENDING", null),
+        review("ci[bot]", "COMMENTED", "2026-11-02T03:00:00Z", true),
+      ],
+    }),
+  ], false, "Asia/Tokyo");
+
+  expect(hours[10]).toBe(1);
+  expect(hours.reduce((a, b) => a + b, 0)).toBe(1);
+});
+
+test("reviewerLoad gives the cumulative share of reviews by the busiest reviewers and the top-5 share", () => {
+  const load = reviewerLoad(reviewersOf({ a: 1, b: 4, c: 2, d: 1, e: 1, f: 1 }));
+
+  expect(load.reviewers.map((r) => r.login)).toEqual(["b", "c", "a", "d", "e", "f"]);
+  expect(load.total).toBe(10);
+  expect(load.cumulative).toEqual([0.4, 0.6, 0.7, 0.8, 0.9, 1]);
+  expect(load.top5Share).toBe(0.9);
+});
+
+test("reviewPairs counts both directions of a pair and flags it mutual only when each reviewed the other", () => {
+  // pairs[author][reviewer], as aggregate() returns it.
+  const pairs = reviewPairs({ alice: { bob: 3, carol: 1 }, bob: { alice: 2 } });
+
+  expect(pairs).toEqual([
+    { a: "alice", b: "bob", aReviewedB: 2, bReviewedA: 3, mutual: true },
+    { a: "alice", b: "carol", aReviewedB: 0, bReviewedA: 1, mutual: false },
+  ]);
+});
+
+describe("stale open PRs", () => {
+  test("lists open PRs over three weeks old as of the run, oldest first", () => {
+    const asOf = new Date("2026-12-10T12:00:00Z");
+    const stale = staleOpenPRs([
+      pr("alice", { number: 1, createdAt: "2026-11-01T09:00:00Z" }),
+      pr("alice", { number: 2, createdAt: "2026-11-15T09:00:00Z", isDraft: true }),
+      pr("alice", { number: 3, createdAt: "2026-11-25T09:00:00Z" }), // 15 days: too new
+      pr("alice", { number: 4, createdAt: "2026-11-01T09:00:00Z", state: "MERGED" }),
+    ], false, asOf);
+
+    expect(stale.map((p) => [p.number, p.ageDays, p.isDraft])).toEqual([[1, 39, false], [2, 25, true]]);
+  });
+
+  test("age is measured to the end of a past --until, else to now", () => {
+    const now = new Date("2026-12-10T12:00:00Z");
+    expect(reportAsOf("2026-11-30", now).toISOString()).toBe("2026-12-01T00:00:00.000Z");
+    expect(reportAsOf("2026-12-10", now)).toEqual(now);
+  });
+});
+
+test("headline counts opened, merged and merged-with-no-review PRs and the median time to first review", () => {
+  const r = buildReport([
+    pr("alice", { repo: "web", state: "MERGED", mergedAt: "2026-11-03T09:00:00Z", mergedBy: "alice" }),
+    pr("alice", {
+      repo: "api", state: "MERGED", mergedAt: "2026-11-03T09:00:00Z", mergedBy: "bob",
+      reviews: [review("bob", "APPROVED", "2026-11-02T10:00:00Z")],
+    }),
+    pr("bob", { repo: "api", state: "OPEN" }),
+  ], {
+    org: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
+    now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
+  });
+
+  expect(r.headline).toMatchObject({ opened: 3, merged: 2, mergedUnreviewed: 1, medianHoursToFirstReview: 1 });
+});
+
+test("the HTML report escapes titles and logins", () => {
+  const html = renderHtml(buildReport([
+    pr("<b>mallory</b>", { title: "<script>alert(1)</script>", createdAt: "2026-10-01T09:00:00Z" }),
+  ], {
+    org: "acme", since: "2026-10-01", until: "2026-12-10", includeBots: false,
+    now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
+  }));
+
+  expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  expect(html).toContain("&lt;b&gt;mallory&lt;/b&gt;");
+  expect(html).not.toContain("<script");
+});

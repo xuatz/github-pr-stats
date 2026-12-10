@@ -41,7 +41,7 @@ export const median = (xs: number[]) => {
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
-const hours = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 3600_000;
+export const hours = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 3600_000;
 
 /**
  * Why a PR has no Review, one bucket per PR, checked in this order: comments
@@ -82,19 +82,31 @@ export type ReviewerStats = {
  * When a PR started waiting for review: when it was marked ready for review,
  * unless the review came while it was still a draft (then from creation).
  */
-const waitStart = (pr: PR, reviewedAt: string) =>
+export const waitStart = (pr: PR, reviewedAt: string) =>
   pr.readyForReviewAt && pr.readyForReviewAt > pr.createdAt && pr.readyForReviewAt <= reviewedAt
     ? pr.readyForReviewAt
     : pr.createdAt;
 
 /** A **Review** as GLOSSARY.md defines it: submitted, by someone other than the PR author. */
-const isReview = (pr: PR, r: Review, includeBots: boolean) =>
+export const isReview = (pr: PR, r: Review, includeBots: boolean) =>
   !!r.author && r.author !== pr.author && !!r.submittedAt && r.state !== "PENDING" &&
   (includeBots || !r.isBot);
 
 /** The PRs every table counts: known author, and no bots unless asked. */
-const countedPRs = (prs: PR[], includeBots: boolean) =>
+export const countedPRs = (prs: PR[], includeBots: boolean) =>
   prs.filter((pr): pr is PR & { author: string } => !!pr.author && (includeBots || !pr.isBot));
+
+/**
+ * **Time to first review** for one PR, in hours, or null for an **Unreviewed PR**.
+ * The same value `aggregate()` collects per author in `hoursToFirstReview`.
+ */
+export function hoursToFirstReview(pr: PR, includeBots: boolean): number | null {
+  const firstAt = pr.reviews
+    .filter((r) => isReview(pr, r, includeBots))
+    .map((r) => r.submittedAt!)
+    .sort()[0];
+  return firstAt ? hours(waitStart(pr, firstAt), firstAt) : null;
+}
 
 function unreviewedBucket(pr: PR, includeBots: boolean): keyof UnreviewedSplit {
   const commentedByOther = pr.comments.some(
@@ -133,7 +145,7 @@ export function aggregate(prs: PR[], includeBots: boolean) {
       continue;
     }
     const first = reviews.reduce((x, y) => (x.submittedAt! < y.submittedAt! ? x : y));
-    a.hoursToFirstReview.push(hours(waitStart(pr, first.submittedAt!), first.submittedAt!));
+    a.hoursToFirstReview.push(hoursToFirstReview(pr, includeBots)!);
     a.hoursToFirstReviewFromCreated.push(hours(pr.createdAt, first.submittedAt!));
 
     const firstByReviewer = new Map<string, string>();

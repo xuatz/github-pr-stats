@@ -1,0 +1,349 @@
+// ---------- HTML report rendering (issue #10) ----------
+// Turns buildReport()'s data into one self-contained page: no scripts, fonts
+// or external data, charts as inline SVG. Every user-controlled string
+// (logins, titles, repo names, org/team) goes through esc().
+
+import { median, SIZE_BUCKETS } from "./aggregate.ts";
+import { type Report, STALE_OPEN_DAYS } from "./report.ts";
+
+export const esc = (s: unknown) =>
+  String(s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!
+  );
+
+const fmtH = (h: number | null) =>
+  h === null ? "–" : h < 48 ? `${h.toFixed(1)}h` : `${(h / 24).toFixed(1)}d`;
+const pct = (x: number | null) => (x === null || Number.isNaN(x) ? "–" : `${Math.round(x * 100)}%`);
+const shortDate = (d: string) => d.slice(5); // MM-DD
+
+// ---------- SVG charts ----------
+
+const W = 720, H = 240, ML = 48, MR = 12, MT = 12, MB = 36;
+const PW = W - ML - MR, PH = H - MT - MB;
+
+/** A round axis maximum and ~4 tick values from 0 to it. */
+function niceTicks(max: number): number[] {
+  if (max <= 0) return [0, 1];
+  const raw = max / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw)!;
+  const ticks: number[] = [];
+  for (let v = 0; v < max + step - 1e-9; v += step) ticks.push(v);
+  return ticks;
+}
+
+function axes(ticks: number[], y: (v: number) => number, fmt: (v: number) => string,
+  labels: string[], x: (i: number) => number, labelEvery: number) {
+  const grid = ticks.map((t) =>
+    `<line class="grid" x1="${ML}" x2="${W - MR}" y1="${y(t)}" y2="${y(t)}"/>` +
+    `<text class="tick" x="${ML - 6}" y="${y(t) + 4}" text-anchor="end">${esc(fmt(t))}</text>`
+  ).join("");
+  const xl = labels.map((l, i) =>
+    i % labelEvery === 0
+      ? `<text class="tick" x="${x(i)}" y="${H - MB + 16}" text-anchor="middle">${esc(l)}</text>`
+      : ""
+  ).join("");
+  return grid + xl + `<line class="axis" x1="${ML}" x2="${W - MR}" y1="${MT + PH}" y2="${MT + PH}"/>`;
+}
+
+type Series = { name: string; cls: string; values: number[] };
+
+function columnChart(o: {
+  title: string; labels: string[]; series: Series[];
+  fmt?: (v: number) => string; tipLabels?: string[];
+}) {
+  const fmt = o.fmt ?? ((v: number) => String(v));
+  const ticks = niceTicks(Math.max(0, ...o.series.flatMap((s) => s.values)));
+  const top = ticks[ticks.length - 1];
+  const y = (v: number) => MT + PH - (v / top) * PH;
+  const slot = PW / o.labels.length;
+  const gap = 2;
+  const barW = Math.max(1, Math.min(28, (slot * 0.8 - gap * (o.series.length - 1)) / o.series.length));
+  const groupW = barW * o.series.length + gap * (o.series.length - 1);
+  const x = (i: number) => ML + slot * i + slot / 2;
+  const every = Math.ceil(o.labels.length / 12);
+  const bars = o.labels.map((label, i) =>
+    o.series.map((s, k) => {
+      const v = s.values[i];
+      const bx = x(i) - groupW / 2 + k * (barW + gap);
+      const tip = `${o.tipLabels?.[i] ?? label} · ${s.name}: ${fmt(v)}`;
+      return `<rect class="${s.cls}" x="${bx.toFixed(1)}" y="${y(v).toFixed(1)}" width="${barW.toFixed(1)}" ` +
+        `height="${(MT + PH - y(v)).toFixed(1)}" rx="2"><title>${esc(tip)}</title></rect>`;
+    }).join("")
+  ).join("");
+  return figure(o.title, o.series.length > 1 ? o.series : [],
+    `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.title)}">` +
+      axes(ticks, y, fmt, o.labels, x, every) + bars + `</svg>`);
+}
+
+function lineChart(o: {
+  title: string; labels: string[]; values: (number | null)[]; cls: string; name: string;
+  fmt: (v: number) => string; yMax?: number; diagonal?: boolean; tipLabels?: string[];
+}) {
+  const ticks = niceTicks(o.yMax ?? Math.max(0, ...o.values.filter((v): v is number => v !== null)));
+  const top = o.yMax ?? ticks[ticks.length - 1];
+  const y = (v: number) => MT + PH - (v / top) * PH;
+  const n = o.labels.length;
+  const x = (i: number) => ML + (PW / n) * (i + 0.5);
+  // Break the line at weeks with no value instead of bridging them.
+  const segs: string[] = [];
+  let cur: string[] = [];
+  o.values.forEach((v, i) => {
+    if (v === null) { if (cur.length) segs.push(cur.join(" ")); cur = []; return; }
+    cur.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+  });
+  if (cur.length) segs.push(cur.join(" "));
+  const lines = segs.map((p) => `<polyline class="line ${o.cls}" points="${p}"/>`).join("");
+  const dots = n <= 60
+    ? o.values.map((v, i) =>
+      v === null ? "" : `<circle class="dot ${o.cls}" cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4">` +
+        `<title>${esc(`${o.tipLabels?.[i] ?? o.labels[i]} · ${o.name}: ${o.fmt(v)}`)}</title></circle>`
+    ).join("")
+    : "";
+  const diag = o.diagonal
+    ? `<line class="ref" x1="${x(0)}" y1="${y(top / n)}" x2="${x(n - 1)}" y2="${y(top)}"/>`
+    : "";
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.title)}">` +
+    axes(o.yMax ? niceTicks(top).filter((t) => t <= top) : ticks, y, o.fmt, o.labels, x, Math.ceil(n / 12)) +
+    diag + lines + dots + `</svg>`;
+}
+
+function figure(title: string, legend: Series[], svg: string, caption = "") {
+  const lg = legend.length
+    ? `<p class="legend">${legend.map((s) => `<span><i class="sw ${s.cls}"></i>${esc(s.name)}</span>`).join("")}</p>`
+    : "";
+  return `<figure><figcaption><strong>${esc(title)}</strong>${caption ? ` <span class="muted">${caption}</span>` : ""}</figcaption>${lg}${svg}</figure>`;
+}
+
+/** A semantic table; the first cell of each row is its header. `numeric` columns are right-aligned. */
+const table = (headers: string[], rows: string[][], numeric: number[]) =>
+  `<div class="scroll"><table><thead><tr>${
+    headers.map((h, i) => `<th scope="col"${numeric.includes(i) ? ' class="num"' : ""}>${h}</th>`).join("")
+  }</tr></thead><tbody>${
+    rows.map((r) =>
+      `<tr>${r.map((c, i) => (i === 0 ? `<th scope="row">${c}</th>` : `<td${numeric.includes(i) ? ' class="num"' : ""}>${c}</td>`)).join("")}</tr>`
+    ).join("")
+  }</tbody></table></div>`;
+
+const dataTable = (headers: string[], rows: string[][]) =>
+  `<details><summary>Data table</summary>${table(headers, rows, headers.map((_, i) => i).slice(1))}</details>`;
+
+// ---------- sections ----------
+
+function headline(r: Report) {
+  const h = r.headline;
+  const tiles: [string, string, string][] = [
+    ["PRs opened", String(h.opened), `${h.merged} merged`],
+    ["Merged with no review", pct(h.merged ? h.mergedUnreviewed / h.merged : null),
+      `${h.mergedUnreviewed} of ${h.merged} merged PRs`],
+    ["Median time to first review", fmtH(h.medianHoursToFirstReview), "from ready for review"],
+    ["Reviews by top 5 reviewers", pct(h.top5ReviewerShare), `${h.reviewers} reviewers in all`],
+    [`Open PRs older than ${STALE_OPEN_DAYS / 7} weeks`, String(h.staleOpen), `as of ${r.asOf.toISOString().slice(0, 10)}`],
+  ];
+  return `<section id="headline"><h2>Headline numbers</h2><dl class="tiles">${
+    tiles.map(([k, v, sub]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd><dd class="muted">${esc(sub)}</dd></div>`).join("")
+  }</dl></section>`;
+}
+
+function trends(r: Report) {
+  const labels = r.weekly.map((w) => shortDate(w.week));
+  const tips = r.weekly.map((w) => `Week of ${w.week}`);
+  return `<section id="trends"><h2>Weekly trends</h2>` +
+    columnChart({
+      title: "PRs opened and merged per week", labels, tipLabels: tips,
+      series: [
+        { name: "Opened", cls: "s1", values: r.weekly.map((w) => w.opened) },
+        { name: "Merged", cls: "s2", values: r.weekly.map((w) => w.merged) },
+      ],
+    }) +
+    figure("Median time to first review, by week opened", [],
+      lineChart({
+        title: "Median time to first review, by week opened", labels, tipLabels: tips,
+        values: r.weekly.map((w) => w.medianHoursToFirstReview), cls: "s1", name: "Median",
+        fmt: (v) => fmtH(v),
+      }),
+      "Weeks start on Monday (UTC). Recent weeks only count PRs reviewed so far.") +
+    dataTable(["Week of", "Opened", "Merged", "Median time to first review"],
+      r.weekly.map((w) => [esc(w.week), String(w.opened), String(w.merged), fmtH(w.medianHoursToFirstReview)])) +
+    `</section>`;
+}
+
+function timing(r: Report) {
+  const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"));
+  return `<section id="timing"><h2>Review timing</h2>` +
+    columnChart({
+      title: "Time to first review", labels: r.ttfrHistogram.map((b) => b.label),
+      series: [{ name: "Reviewed PRs", cls: "s1", values: r.ttfrHistogram.map((b) => b.count) }],
+    }) +
+    columnChart({
+      title: `Reviews by hour of day (${r.timeZone})`, labels: hours,
+      tipLabels: hours.map((h) => `${h}:00–${h}:59`),
+      series: [{ name: "Reviews", cls: "s1", values: r.hourOfDay }],
+    }) +
+    dataTable(["Hour", "Reviews"], r.hourOfDay.map((n, i) => [`${hours[i]}:00`, String(n)])) +
+    `</section>`;
+}
+
+function load(r: Report) {
+  const { reviewers, cumulative, total } = r.load;
+  const max = reviewers[0]?.prs ?? 0;
+  const team = r.team;
+  const rows = reviewers.map((rv, i) => [
+    esc(rv.login),
+    ...(team ? [team.inTeam[rv.login] ? "in-team" : "external"] : []),
+    `<span class="bar" style="--w:${max ? ((rv.prs / max) * 100).toFixed(1) : 0}%"></span>${rv.prs}`,
+    pct(rv.prs / total),
+    pct(cumulative[i]),
+  ]);
+  const curve = figure("Load concentration", [],
+    lineChart({
+      title: "Load concentration", labels: reviewers.map((_, i) => String(i + 1)),
+      values: [...cumulative.map((c) => c * 100)], cls: "s1", name: "Share of reviews",
+      tipLabels: reviewers.map((rv, i) => `Top ${i + 1} (through ${rv.login})`),
+      fmt: (v) => `${Math.round(v)}%`, yMax: 100, diagonal: reviewers.length > 1,
+    }),
+    "Share of all reviews done by the top N reviewers. The dashed line is an even spread.");
+  return `<section id="load"><h2>Review load</h2>` +
+    `<p class="muted">A review is one reviewer on one PR: ${total} in all, from ${reviewers.length} reviewers.</p>` +
+    curve +
+    `<details${reviewers.length <= 25 ? " open" : ""}><summary>Reviews per reviewer</summary>` +
+    table(["Reviewer", ...(team ? ["Team"] : []), "PRs reviewed", "Share", "Cumulative"], rows, team ? [2, 3, 4] : [1, 2, 3]) +
+    `</details></section>`;
+}
+
+const HEATMAP_MAX = 15;
+
+function pairings(r: Report) {
+  const reviewersTop = r.load.reviewers.slice(0, HEATMAP_MAX).map((x) => x.login);
+  const authorsTop = Object.entries(r.pairs)
+    .map(([a, rs]) => [a, Object.values(rs).reduce((n, c) => n + c, 0)] as const)
+    .sort(([, x], [, y]) => y - x)
+    .slice(0, HEATMAP_MAX)
+    .map(([a]) => a);
+  const max = Math.max(1, ...authorsTop.flatMap((a) => reviewersTop.map((rv) => r.pairs[a]?.[rv] ?? 0)));
+  const head = `<tr><th scope="col">Author ↓ / Reviewer →</th>${
+    reviewersTop.map((rv) => `<th scope="col" class="vert"><span>${esc(rv)}</span></th>`).join("")
+  }</tr>`;
+  const body = authorsTop.map((a) =>
+    `<tr><th scope="row">${esc(a)}</th>${
+      reviewersTop.map((rv) => {
+        const n = r.pairs[a]?.[rv] ?? 0;
+        if (!n) return `<td class="cell"></td>`;
+        const mutual = (r.pairs[rv]?.[a] ?? 0) > 0;
+        const k = Math.round(15 + (n / max) * 85);
+        const tip = `${rv} reviewed ${n} of ${a}'s PRs${mutual ? " (mutual)" : ""}`;
+        return `<td class="cell${k > 55 ? " dark" : ""}" style="--k:${k}%" title="${esc(tip)}">${n}${mutual ? "<sup>↔</sup>" : ""}</td>`;
+      }).join("")
+    }</tr>`
+  ).join("");
+  const pairs = r.reviewPairs;
+  const mutual = pairs.filter((p) => p.mutual).length;
+  const rows = pairs.slice(0, 25).map((p) => [
+    `${esc(p.a)} ↔ ${esc(p.b)}`, String(p.aReviewedB), String(p.bReviewedA), p.mutual ? "yes" : "no",
+  ]);
+  return `<section id="pairings"><h2>Author × reviewer</h2>` +
+    `<figure><figcaption><strong>PRs reviewed, by author and reviewer</strong> <span class="muted">Top ${HEATMAP_MAX} authors and reviewers. ↔ marks pairs who review each other.</span></figcaption>` +
+    `<div class="scroll"><table class="heatmap"><thead>${head}</thead><tbody>${body}</tbody></table></div></figure>` +
+    `<h3>Do pairs review each other?</h3><p>${mutual} of ${pairs.length} reviewing pairs are mutual. Busiest pairs:</p>` +
+    table(["Pair (A ↔ B)", "A reviewed B's PRs", "B reviewed A's PRs", "Mutual"], rows, [1, 2]) +
+    `</section>`;
+}
+
+function repos(r: Report) {
+  const rows = Object.entries(r.repos)
+    .sort(([, x], [, y]) => y.flags.length - x.flags.length || y.prs - x.prs)
+    .map(([repo, h]) => [
+      esc(repo), String(h.prs), String(h.merged),
+      h.merged ? `${pct(h.mergedUnreviewed / h.merged)} (${h.mergedUnreviewed})` : "–",
+      String(Object.keys(h.reviewers).length),
+      h.topReviewer ? `${esc(h.topReviewer.login)} (${pct(h.topReviewer.share)})` : "–",
+      h.flags.map(esc).join(", ") || "–",
+    ]);
+  const sizeRows = SIZE_BUCKETS.map((b, i) => {
+    const s = r.sizes.buckets[b.name];
+    const from = i === 0 ? 0 : SIZE_BUCKETS[i - 1].maxLines + 1;
+    return [b.name, b.maxLines === Infinity ? `${from}+` : `${from}–${b.maxLines}`, String(s.prs),
+      fmtH(median(s.hoursToFirstReview)), fmtH(median(s.hoursToMerge))];
+  });
+  return `<section id="repos"><h2>Repos</h2>` +
+    table(["Repo", "PRs", "Merged", "Merged unreviewed", "Distinct reviewers", "Top reviewer (share)", "Flags"], rows, [1, 2, 3, 4]) +
+    `<h3>Review and merge time by PR size</h3>` +
+    table(["Size", "Lines changed", "PRs", "Median 1st review", "Median merge"], sizeRows, [2, 3, 4]) +
+    `</section>`;
+}
+
+function stale(r: Report) {
+  const rows = r.stale.map((p) => [
+    `<a href="${esc(p.url)}">${esc(p.repo)}#${p.number}</a>`,
+    esc(p.title), esc(p.author), `${p.ageDays}d`, p.isDraft ? "draft" : "ready",
+    p.reviewed ? "yes" : "no",
+  ]);
+  return `<section id="stale"><h2>Open PRs older than ${STALE_OPEN_DAYS / 7} weeks</h2>` +
+    `<p class="muted">Age as of ${esc(r.asOf.toISOString().slice(0, 16).replace("T", " "))} UTC.</p>` +
+    (rows.length
+      ? table(["PR", "Title", "Author", "Age", "Status", "Reviewed"], rows, [3])
+      : `<p>None.</p>`) +
+    `</section>`;
+}
+
+const CSS = `
+:root{color-scheme:light;--bg:#fff;--fg:#191919;--muted:#666;--grid:#e6e6e6;--line:#d0d0d0;--surface:#f6f6f6;--s1:#257de0;--s2:#f47230}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#191919;--fg:#efefef;--muted:#9c9c9c;--grid:#333;--line:#444;--surface:#222;--s1:#338ced;--s2:#e76624}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:1.6rem;margin:0 0 4px}h2{font-size:1.25rem;margin:40px 0 12px;border-bottom:1px solid var(--line);padding-bottom:4px}h3{font-size:1rem;margin:24px 0 8px}
+a{color:var(--s1)}tbody th a{white-space:nowrap}
+.muted{color:var(--muted)}
+nav{margin:12px 0}nav a{margin-right:12px;white-space:nowrap}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:0}
+.tiles div{background:var(--surface);border-radius:8px;padding:12px}
+.tiles dt{font-size:.85rem;color:var(--muted)}.tiles dd{margin:0}.tiles dd:nth-of-type(1){font-size:1.8rem;font-weight:600}
+.tiles dd.muted{font-size:.8rem}
+figure{margin:16px 0}figcaption{margin-bottom:4px}
+svg{width:100%;height:auto;display:block}
+svg text{fill:var(--muted);font-size:11px}
+.grid{stroke:var(--grid)}.axis{stroke:var(--line)}.ref{stroke:var(--muted);stroke-dasharray:4 4}
+rect.s1,circle.s1,.sw.s1{fill:var(--s1);background:var(--s1)}rect.s2,.sw.s2{fill:var(--s2);background:var(--s2)}
+.line{fill:none;stroke-width:2}.line.s1{stroke:var(--s1)}.dot{stroke:var(--bg);stroke-width:2}
+.legend{margin:0 0 4px;font-size:.85rem}.legend span{margin-right:16px}.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:.88rem;width:100%}
+th,td{padding:4px 8px;border-bottom:1px solid var(--grid);text-align:left;vertical-align:top}
+thead th{border-bottom:1px solid var(--line);font-weight:600}
+tbody th{font-weight:normal}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.bar{display:inline-block;height:8px;width:calc(var(--w) * .8);max-width:80px;background:var(--s1);border-radius:2px;margin-right:6px;vertical-align:middle}
+details{margin:8px 0}summary{cursor:pointer;color:var(--muted)}
+.heatmap{width:auto}.heatmap td,.heatmap th{border:1px solid var(--bg)}
+.heatmap .cell{min-width:28px;text-align:center;font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--s1) var(--k,0%),var(--surface))}
+.heatmap .cell.dark{color:#fff}
+.heatmap th.vert{vertical-align:bottom;height:120px;padding:4px 2px}.heatmap th.vert span{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap}
+sup{font-size:.65em;margin-left:1px}
+`;
+
+export function renderHtml(r: Report): string {
+  const scope = r.team ? `team ${esc(r.team.slug)} in ${esc(r.org)}` : esc(r.org);
+  const sections: [string, string][] = [
+    ["headline", "Headline"], ["trends", "Weekly trends"], ["timing", "Review timing"], ["load", "Review load"],
+    ["pairings", "Author × reviewer"], ["repos", "Repos"], ["stale", "Stale open PRs"],
+  ];
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PR review report: ${scope}, ${esc(r.since)} to ${esc(r.until)}</title>
+<style>${CSS}</style></head>
+<body><main>
+<header><h1>PR review report</h1>
+<p class="muted">PRs by ${scope}, created ${esc(r.since)} to ${esc(r.until)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.now.toISOString().slice(0, 16).replace("T", " "))} UTC.
+A <em>review</em> is a review formally submitted by someone other than the PR's author; time to first review starts when a PR is ready for review.</p>
+<nav>${sections.map(([id, name]) => `<a href="#${id}">${name}</a>`).join("")}</nav></header>
+${headline(r)}
+${trends(r)}
+${timing(r)}
+${load(r)}
+${pairings(r)}
+${repos(r)}
+${stale(r)}
+</main></body></html>
+`;
+}

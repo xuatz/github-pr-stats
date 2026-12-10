@@ -9,12 +9,25 @@ bun run stats --org my-org --team my-team                  # last 90 days, team 
 bun run stats --org my-org --author alice --since 2026-10-01
 bun run stats --org my-org --repo my-repo --json out.json     # every author, one repo
 bun run stats --org my-org --exclude-author bigbot --exclude-repo sandbox
+bun run stats --org my-org --team my-team --html report.html # also write an HTML report
 bun run stats --help
 ```
 
 `--exclude-author <login>` and `--exclude-repo <name>` (both repeatable) leave out PRs by that author or in that repo, for example one prolific author or a repo that doesn't use reviews, so they don't dominate the totals and medians. On an org-wide search they become `-author:` / `-repo:` search qualifiers, so the excluded PRs are never fetched. With `--team` or `--author` an excluded login is dropped from the author list instead, and with `--repo` an excluded repo is dropped from the repo list. GitHub caps a search query at 256 characters, and over that limit it can return no results without an error, so the script warns when a query is too long. That happens after roughly 7 exclusions of long names.
 
 It prints these tables: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`) and repo health (`repos`).
+
+### HTML report
+
+`--html <path>` writes a report as one self-contained HTML file: no scripts, fonts or external data, charts drawn as inline SVG, and a light or dark color scheme that follows the viewer's system setting. It can be used together with `--json`. Its sections:
+
+- Headline numbers: PRs opened and merged, the share of merged PRs with no review, the median time to first review, the share of reviews done by the top 5 reviewers, and the number of open PRs older than three weeks.
+- Weekly trends: PRs opened and merged per week, and the median time to first review of the PRs opened each week. Weeks start on Monday (UTC). Merges are counted only for PRs created in the date window.
+- Review timing: the time-to-first-review distribution, and reviews by hour of day in the time zone of the machine that ran the script.
+- Review load: reviews per reviewer and a load-concentration curve (the share of all reviews done by the top N reviewers).
+- Author × reviewer: a heatmap of the top 15 authors and reviewers, and the busiest pairs with whether they review each other.
+- Repos: the repo review health table below, plus review and merge time by PR size.
+- Open PRs older than three weeks, measured to the end of `--until` or to now, whichever is earlier. A PR's state is its state now, so with a past `--until` a PR merged since then is not listed.
 
 ### PR size
 

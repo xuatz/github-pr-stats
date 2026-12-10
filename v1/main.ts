@@ -3,6 +3,8 @@ import { Octokit } from "octokit";
 import {
   aggregate, median, type PR, repoHealth, type Review, SIZE_BUCKETS, sizeStats,
 } from "./aggregate.ts";
+import { renderHtml } from "./html.ts";
+import { buildReport } from "./report.ts";
 import { splitReviewers } from "./team.ts";
 
 /**
@@ -16,6 +18,7 @@ import { splitReviewers } from "./team.ts";
  *   bun stats --org my-org --team my-team --since 2026-09-01
  *   bun stats --org my-org --author alice --author bob
  *   bun stats --org my-org --repo my-repo --json out.json
+ *   bun stats --org my-org --team my-team --html report.html
  */
 
 const HELP = `Options:
@@ -31,6 +34,8 @@ const HELP = `Options:
   --until <date>       PRs created on/before this date (default: today)
   --include-bots       keep PRs/reviews by bots (excluded by default)
   --json <path>        also write raw PRs + aggregates to a JSON file
+  --html <path>        also write a self-contained HTML report (trends,
+                       review load, author x reviewer pairs, repos, stale PRs)
 Token: $GITHUB_TOKEN, else the output of \`gh auth token\`.`;
 
 let args;
@@ -43,6 +48,7 @@ try {
       since: { type: "string" },
       until: { type: "string" },
       json: { type: "string" },
+      html: { type: "string" },
       author: { type: "string", multiple: true, default: [] },
       repo: { type: "string", multiple: true, default: [] },
       "exclude-author": { type: "string", multiple: true, default: [] },
@@ -514,6 +520,18 @@ if (import.meta.main) {
       ),
     );
     console.log(`\nWrote ${args.json}`);
+  }
+
+  if (args.html) {
+    const report = buildReport(prs, {
+      org, since, until,
+      includeBots: args["include-bots"],
+      now: new Date(),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(team && args.team && { team: { slug: args.team, inTeam: team.inTeam } }),
+    });
+    await Bun.write(args.html, renderHtml(report));
+    console.log(`\nWrote ${args.html}`);
   }
 
   const rl = lastRateLimit as SearchResponse["rateLimit"] | null;
