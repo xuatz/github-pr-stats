@@ -4,6 +4,7 @@ import {
   aggregate, approverStats, DEFAULT_RUBBER_STAMP, followOnShare, median, type PR, repoHealth, type Review,
   rubberStampPRs, type RubberStampThresholds, SIZE_BUCKETS, sizeStats, sortedApprovers,
 } from "./aggregate.ts";
+import { createResponseCache, defaultCacheDir } from "./cache.ts";
 import { renderHtml } from "./html.ts";
 import { buildReport } from "./report.ts";
 import { createdQualifier, dayWindow, type SearchWindow, splitWindow } from "./search-range.ts";
@@ -44,6 +45,9 @@ const HELP = `Options:
   --json <path>        also write raw PRs + aggregates to a JSON file
   --html <path>        also write a self-contained HTML report (trends,
                        review load, author x reviewer pairs, repos, stale PRs)
+  --no-cache           fetch everything from GitHub instead of reusing
+                       responses cached in the last hour (still refreshes
+                       the cache)
 Token: $GITHUB_TOKEN, else the output of \`gh auth token\`.`;
 
 let args;
@@ -64,6 +68,7 @@ try {
       "include-bots": { type: "boolean", default: false },
       "rubber-stamp-min-lines": { type: "string" },
       "rubber-stamp-max-hours": { type: "string" },
+      "no-cache": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   }));
@@ -111,6 +116,9 @@ async function getToken(): Promise<string> {
 }
 
 const octokit = new Octokit({ auth: await getToken() });
+
+// Raw responses from the last hour, keyed by request (never the token).
+const cache = createResponseCache({ dir: defaultCacheDir(), read: !args["no-cache"] });
 
 // ---------- data fetching ----------
 
@@ -192,7 +200,10 @@ const isBotActor = (a: { login: string; __typename: string } | null) =>
   !!a && (a.__typename === "Bot" || a.login.endsWith("[bot]"));
 
 const fetchSearchPage = (q: string, cursor: string | null): Promise<SearchResponse> =>
-  octokit.graphql(SEARCH_QUERY, { q, cursor });
+  cache.through(
+    { query: SEARCH_QUERY, variables: { q, cursor } },
+    () => octokit.graphql<SearchResponse>(SEARCH_QUERY, { q, cursor }),
+  );
 
 /**
  * One search query, all pages. Search returns at most 1000 hits per query.
@@ -275,11 +286,11 @@ async function searchRange(base: string, range: SearchWindow): Promise<PR[]> {
 }
 
 async function getTeamMembers(teamSlug: string): Promise<string[]> {
-  const members = await octokit.paginate(octokit.rest.teams.listMembersInOrg, {
-    org,
-    team_slug: teamSlug,
-    per_page: 100,
-  });
+  const params = { org, team_slug: teamSlug, per_page: 100 };
+  const members = await cache.through(
+    { endpoint: "GET /orgs/{org}/teams/{team_slug}/members", params },
+    () => octokit.paginate(octokit.rest.teams.listMembersInOrg, params),
+  );
   return members.map((m) => m.login);
 }
 
@@ -616,6 +627,10 @@ if (import.meta.main) {
     console.log(`\nWrote ${args.html}`);
   }
 
+  const { hits, misses } = cache.stats;
+  if (hits) {
+    console.log(`\n${hits} of ${hits + misses} GitHub responses came from the cache (less than 1h old)`);
+  }
   const rl = lastRateLimit as SearchResponse["rateLimit"] | null;
   if (rl) {
     console.log(

@@ -13,6 +13,17 @@ bun run stats --org my-org --team my-team --html report.html # also write an HTM
 bun run stats --help
 ```
 
+### Response cache
+
+Each raw GitHub response (every GraphQL search page, and the team member list for `--team`) is saved as one JSON file in `$XDG_CACHE_HOME/github-pr-stats/`, or `~/.cache/github-pr-stats/` when `XDG_CACHE_HOME` isn't set. A rerun within an hour of the same request reuses the saved response instead of asking GitHub again, so rerunning over the same date range is quick and doesn't use up the rate limit. The cache is per user, so it is shared across checkouts and worktrees.
+
+- Entries expire 1 hour after they were written. There's no option to change this. An expired file is deleted when the script finds it.
+- `--no-cache` fetches everything from GitHub, and still saves the fresh responses for the next run.
+- Files are named by a sha256 of the request (the GraphQL query and its variables, or the REST endpoint and its params). Your token is never stored in them.
+- Deleting the directory is always safe. A corrupt file or a directory that can't be written doesn't stop a run: the script fetches from GitHub and at most prints a warning.
+
+When some responses came from the cache, the script says how many, and the GraphQL rate limit it prints may be from a cached response.
+
 `--exclude-author <login>` and `--exclude-repo <name>` (both repeatable) leave out PRs by that author or in that repo, for example one prolific author or a repo that doesn't use reviews, so they don't dominate the totals and medians. On an org-wide search they become `-author:` / `-repo:` search qualifiers, so the excluded PRs are never fetched. With `--team` or `--author` an excluded login is dropped from the author list instead, and with `--repo` an excluded repo is dropped from the repo list. GitHub caps a search query at 256 characters, and over that limit it can return no results without an error, so the script warns when a query is too long. That happens after roughly 7 exclusions of long names.
 
 It prints these tables: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, possible rubber-stamp approvals, leading vs follow-on approvals per reviewer, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the rubber-stamp list (`rubberStamps`), leading vs follow-on approvals (`approvers`) and repo health (`repos`).
