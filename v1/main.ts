@@ -1,6 +1,9 @@
 import { parseArgs } from "node:util";
 import { Octokit } from "octokit";
-import { aggregate, median, type PR, type Review } from "./aggregate.ts";
+import {
+  aggregate, median, type PR, repoHealth, type Review, SIZE_BUCKETS, sizeStats,
+} from "./aggregate.ts";
+import { splitReviewers } from "./team.ts";
 
 /**
  * GitHub PR review stats: who opens PRs and who reviews them.
@@ -88,12 +91,20 @@ query ($q: String!, $cursor: String) {
     nodes {
       ... on PullRequest {
         id number title url state createdAt mergedAt
+        additions deletions changedFiles
         repository { name }
         author { login __typename }
         reviews(first: 100) {
           totalCount
           nodes { state submittedAt author { login __typename } }
         }
+        # Draft-adjusted review timing and the unreviewed-PR split.
+        isDraft
+        mergedBy { login __typename }
+        timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], first: 1) {
+          nodes { ... on ReadyForReviewEvent { createdAt } }
+        }
+        comments(first: 50) { totalCount nodes { author { login __typename } } }
       }
     }
   }
@@ -121,6 +132,14 @@ type RawPullRequest = {
   repository: { name: string };
   author: RawActor;
   reviews: { totalCount: number; nodes: RawReview[] };
+  // Draft-adjusted review timing and the unreviewed-PR split.
+  isDraft: boolean;
+  mergedBy: RawActor;
+  timelineItems: { nodes: { createdAt: string }[] };
+  comments: { totalCount: number; nodes: { author: RawActor }[] };
+  additions: number;
+  deletions: number;
+  changedFiles: number;
 };
 
 /** A search hit that is not a PullRequest matches no fragment and comes back as `{}`. */
@@ -180,6 +199,17 @@ async function searchPRs(
           state: r.state,
           submittedAt: r.submittedAt,
         })),
+        isDraft: n.isDraft,
+        readyForReviewAt: n.timelineItems.nodes[0]?.createdAt ?? null,
+        mergedBy: n.mergedBy?.login ?? null,
+        commentsTruncated: n.comments.totalCount > n.comments.nodes.length,
+        comments: n.comments.nodes.map((c) => ({
+          author: c.author?.login ?? null,
+          isBot: isBotActor(c.author),
+        })),
+        additions: n.additions,
+        deletions: n.deletions,
+        changedFiles: n.changedFiles,
       });
     }
     cursor = res.search.pageInfo.hasNextPage ? res.search.pageInfo.endCursor : null;
@@ -297,10 +327,12 @@ if (import.meta.main) {
   console.log(`Hello, ${me.login}. Org: ${org}, PRs created ${since}..${until}`);
 
   let authorFilter: string[] = args.author;
+  // The whole team, before --exclude-author: membership doesn't depend on filtering.
+  let teamMembers: string[] | null = null;
   if (args.team) {
-    const members = await getTeamMembers(args.team);
-    console.log(`Team ${args.team}: ${members.length} members`);
-    authorFilter = [...authorFilter, ...members];
+    teamMembers = await getTeamMembers(args.team);
+    console.log(`Team ${args.team}: ${teamMembers.length} members`);
+    authorFilter = [...authorFilter, ...teamMembers];
   }
 
   const bases = buildSearchBases({
@@ -334,6 +366,7 @@ if (import.meta.main) {
   }
   const prs = [...byId.values()];
   const { authors, reviewers, pairs } = aggregate(prs, args["include-bots"]);
+  const team = teamMembers ? splitReviewers(reviewers, teamMembers) : null;
 
   const truncated = prs.filter((p) => p.reviewsTruncated).length;
   console.log(
@@ -355,6 +388,30 @@ if (import.meta.main) {
         "median merge": fmtH(median(s.hoursToMerge)),
       })),
   );
+  const markedReady = prs.filter((p) => p.readyForReviewAt).length;
+  if (markedReady) {
+    console.log(
+      `${markedReady} PRs were drafts first: their first-review times start when ` +
+        `they were marked ready for review, not when they were opened.`,
+    );
+  }
+
+  console.log("\n=== Unreviewed PRs (no Review): what happened instead ===");
+  console.table(
+    Object.entries(authors)
+      .filter(([, s]) => s.noReview > 0)
+      .sort(([, x], [, y]) => y.noReview - x.noReview)
+      .map(([login, s]) => ({
+        author: login,
+        unreviewed: s.noReview,
+        "comments from others": s.unreviewed.commented,
+        "self-merged": s.unreviewed.selfMerged,
+        "merged by other": s.unreviewed.mergedByOther,
+        draft: s.unreviewed.draft,
+        open: s.unreviewed.open,
+        closed: s.unreviewed.closed,
+      })),
+  );
 
   console.log("\n=== Reviewers (who is reviewing them) ===");
   console.table(
@@ -362,6 +419,7 @@ if (import.meta.main) {
       .sort(([, x], [, y]) => y.prsReviewed.size - x.prsReviewed.size)
       .map(([login, s]) => ({
         reviewer: login,
+        ...(team && { team: team.inTeam[login] ? "in-team" : "external" }),
         "PRs reviewed": s.prsReviewed.size,
         approved: s.approved.size,
         "changes req.": s.changesRequested.size,
@@ -369,6 +427,15 @@ if (import.meta.main) {
         "median response": fmtH(median(s.hoursToFirstReview)),
       })),
   );
+  if (team) {
+    const { inTeam, external } = team.load;
+    const total = inTeam + external;
+    const pct = (n: number) => (total ? `${Math.round((n / total) * 100)}%` : "-");
+    console.log(
+      `Reviews by team ${args.team} members: ${inTeam} (${pct(inTeam)}), ` +
+        `by others: ${external} (${pct(external)})`,
+    );
+  }
 
   console.log("\n=== Top author -> reviewer pairs (PRs reviewed) ===");
   console.table(
@@ -378,16 +445,59 @@ if (import.meta.main) {
       .slice(0, 25),
   );
 
+  const sizes = sizeStats(prs, args["include-bots"]);
+  console.log("\n=== PR size by author (lines changed = additions + deletions) ===");
+  console.table(
+    Object.entries(sizes.authors)
+      .sort(([, x], [, y]) => y.prs - x.prs)
+      .map(([login, s]) => ({ author: login, PRs: s.prs, "median lines": s.medianLines })),
+  );
+
+  console.log("\n=== Review and merge time by PR size ===");
+  console.table(
+    SIZE_BUCKETS.map((b, i) => {
+      const s = sizes.buckets[b.name];
+      const from = i === 0 ? 0 : SIZE_BUCKETS[i - 1].maxLines + 1;
+      return {
+        size: b.name,
+        lines: b.maxLines === Infinity ? `${from}+` : `${from}-${b.maxLines}`,
+        PRs: s.prs,
+        "median 1st review": fmtH(median(s.hoursToFirstReview)),
+        "median merge": fmtH(median(s.hoursToMerge)),
+      };
+    }),
+  );
+
+  const repos = repoHealth(prs, args["include-bots"]);
+  console.log("\n=== Repo review health ===");
+  console.table(
+    Object.entries(repos)
+      .sort(([, x], [, y]) => y.flags.length - x.flags.length || y.prs - x.prs)
+      .map(([repo, h]) => ({
+        repo,
+        PRs: h.prs,
+        merged: h.merged,
+        "merged unreviewed": h.mergedUnreviewed,
+        reviewers: Object.keys(h.reviewers).length,
+        "top reviewer": h.topReviewer
+          ? `${h.topReviewer.login} (${Math.round(h.topReviewer.share * 100)}%)`
+          : "-",
+        flags: h.flags.join(", ") || "-",
+      })),
+  );
+
   if (args.json) {
     await Bun.write(
       args.json,
       JSON.stringify(
         {
           org, since, until, generatedAt: new Date().toISOString(),
+          ...(team && { team: args.team, teamMembers, reviewLoad: team.load }),
           authors,
           reviewers: Object.fromEntries(
             Object.entries(reviewers).map(([k, v]) => [k, {
               ...v,
+              ...(team && { inTeam: team.inTeam[k] }),
               prsReviewed: v.prsReviewed.size,
               approved: v.approved.size,
               changesRequested: v.changesRequested.size,
@@ -395,6 +505,8 @@ if (import.meta.main) {
             }]),
           ),
           pairs,
+          sizes,
+          repos,
           prs,
         },
         null,

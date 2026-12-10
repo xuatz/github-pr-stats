@@ -17,5 +17,9 @@ A review formally submitted on a pull request by someone other than its author. 
 _Avoid_: Feedback, comment (as synonyms for review)
 
 **Unreviewed PR**:
-A pull request with no **Review**. It may still have informal feedback from others, or have been merged by its author (a self-merge).
+A pull request with no **Review**. Reports split unreviewed PRs by what happened instead, taking the first that applies: someone other than the author left a PR conversation comment (informal feedback); the author merged it (a self-merge); someone else merged it; it is still an open draft; it is still open; it was closed unmerged. Inline code comments always belong to a review on GitHub, so an unreviewed PR's informal feedback can only be conversation comments.
 _Avoid_: No review, unreviewed (as a loose adjective for "nobody looked")
+
+**Time to first review**:
+Hours from when a pull request started waiting for review to its first **Review**. A PR opened as a draft starts waiting when it is marked ready for review; time spent as a draft doesn't count. A **Review** given while the PR was still a draft is timed from creation.
+_Avoid_: Response time measured from creation (for draft PRs)

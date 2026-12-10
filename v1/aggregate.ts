@@ -21,6 +21,18 @@ export type PR = {
   mergedAt: string | null;
   reviewsTruncated: boolean;
   reviews: Review[];
+  // Draft-adjusted review timing and the unreviewed-PR split.
+  isDraft: boolean;
+  /** First ReadyForReviewEvent; null if the PR was never a draft, or still is one. */
+  readyForReviewAt: string | null;
+  mergedBy: string | null;
+  /** PR conversation comments, first 50. */
+  comments: { author: string | null; isBot: boolean }[];
+  commentsTruncated: boolean;
+  // PR size (issue #12)
+  additions: number;
+  deletions: number;
+  changedFiles: number;
 };
 
 export const median = (xs: number[]) => {
@@ -31,12 +43,29 @@ export const median = (xs: number[]) => {
 };
 const hours = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 3600_000;
 
+/**
+ * Why a PR has no Review, one bucket per PR, checked in this order: comments
+ * from someone other than its author, then how it ended.
+ */
+export type UnreviewedSplit = {
+  commented: number;
+  selfMerged: number;
+  mergedByOther: number;
+  draft: number;
+  open: number;
+  closed: number;
+};
+
 export type AuthorStats = {
   opened: number;
   merged: number;
   open: number;
   noReview: number;
+  unreviewed: UnreviewedSplit;
+  /** From ready-for-review (or creation, if never a draft) to the first Review. */
   hoursToFirstReview: number[];
+  /** Same, but always from creation, draft time included. */
+  hoursToFirstReviewFromCreated: number[];
   hoursToMerge: number[];
 };
 export type ReviewerStats = {
@@ -46,7 +75,36 @@ export type ReviewerStats = {
   changesRequested: Set<string>;
   commented: Set<string>;
   hoursToFirstReview: number[];
+  hoursToFirstReviewFromCreated: number[];
 };
+
+/**
+ * When a PR started waiting for review: when it was marked ready for review,
+ * unless the review came while it was still a draft (then from creation).
+ */
+const waitStart = (pr: PR, reviewedAt: string) =>
+  pr.readyForReviewAt && pr.readyForReviewAt > pr.createdAt && pr.readyForReviewAt <= reviewedAt
+    ? pr.readyForReviewAt
+    : pr.createdAt;
+
+/** A **Review** as GLOSSARY.md defines it: submitted, by someone other than the PR author. */
+const isReview = (pr: PR, r: Review, includeBots: boolean) =>
+  !!r.author && r.author !== pr.author && !!r.submittedAt && r.state !== "PENDING" &&
+  (includeBots || !r.isBot);
+
+/** The PRs every table counts: known author, and no bots unless asked. */
+const countedPRs = (prs: PR[], includeBots: boolean) =>
+  prs.filter((pr): pr is PR & { author: string } => !!pr.author && (includeBots || !pr.isBot));
+
+function unreviewedBucket(pr: PR, includeBots: boolean): keyof UnreviewedSplit {
+  const commentedByOther = pr.comments.some(
+    (c) => c.author && c.author !== pr.author && (includeBots || !c.isBot),
+  );
+  if (commentedByOther) return "commented";
+  if (pr.state === "MERGED") return pr.mergedBy === pr.author ? "selfMerged" : "mergedByOther";
+  if (pr.state === "OPEN") return pr.isDraft ? "draft" : "open";
+  return "closed";
+}
 
 export function aggregate(prs: PR[], includeBots: boolean) {
   const authors: Record<string, AuthorStats> = {};
@@ -54,11 +112,11 @@ export function aggregate(prs: PR[], includeBots: boolean) {
   // pairs[author][reviewer] = number of the author's PRs that reviewer reviewed
   const pairs: Record<string, Record<string, number>> = {};
 
-  for (const pr of prs) {
-    if (!pr.author || (!includeBots && pr.isBot)) continue;
+  for (const pr of countedPRs(prs, includeBots)) {
     const a = (authors[pr.author] ??= {
       opened: 0, merged: 0, open: 0, noReview: 0,
-      hoursToFirstReview: [], hoursToMerge: [],
+      unreviewed: { commented: 0, selfMerged: 0, mergedByOther: 0, draft: 0, open: 0, closed: 0 },
+      hoursToFirstReview: [], hoursToFirstReviewFromCreated: [], hoursToMerge: [],
     });
     a.opened++;
     if (pr.state === "MERGED" && pr.mergedAt) {
@@ -67,24 +125,23 @@ export function aggregate(prs: PR[], includeBots: boolean) {
     }
     if (pr.state === "OPEN") a.open++;
 
-    // Reviews by someone other than the author (self "reviews" are replies to comments).
-    const reviews = pr.reviews.filter(
-      (r) => r.author && r.author !== pr.author && r.submittedAt &&
-        r.state !== "PENDING" && (includeBots || !r.isBot),
-    );
+    // Self "reviews" are replies to comments, so isReview leaves them out.
+    const reviews = pr.reviews.filter((r) => isReview(pr, r, includeBots));
     if (reviews.length === 0) {
       a.noReview++;
+      a.unreviewed[unreviewedBucket(pr, includeBots)]++;
       continue;
     }
     const first = reviews.reduce((x, y) => (x.submittedAt! < y.submittedAt! ? x : y));
-    a.hoursToFirstReview.push(hours(pr.createdAt, first.submittedAt!));
+    a.hoursToFirstReview.push(hours(waitStart(pr, first.submittedAt!), first.submittedAt!));
+    a.hoursToFirstReviewFromCreated.push(hours(pr.createdAt, first.submittedAt!));
 
     const firstByReviewer = new Map<string, string>();
     for (const r of reviews) {
       const login = r.author!;
       const s = (reviewers[login] ??= {
         prsReviewed: new Set(), approved: new Set(), changesRequested: new Set(), commented: new Set(),
-        hoursToFirstReview: [],
+        hoursToFirstReview: [], hoursToFirstReviewFromCreated: [],
       });
       s.prsReviewed.add(pr.id);
       if (r.state === "APPROVED") s.approved.add(pr.id);
@@ -94,9 +151,131 @@ export function aggregate(prs: PR[], includeBots: boolean) {
       if (!prev || r.submittedAt! < prev) firstByReviewer.set(login, r.submittedAt!);
     }
     for (const [login, at] of firstByReviewer) {
-      reviewers[login].hoursToFirstReview.push(hours(pr.createdAt, at));
+      reviewers[login].hoursToFirstReview.push(hours(waitStart(pr, at), at));
+      reviewers[login].hoursToFirstReviewFromCreated.push(hours(pr.createdAt, at));
       (pairs[pr.author] ??= {})[login] = (pairs[pr.author][login] ?? 0) + 1;
     }
   }
   return { authors, reviewers, pairs };
+}
+
+// ---------- PR size (issue #12) ----------
+
+/**
+ * Size buckets by lines changed (additions + deletions), smallest first.
+ * A PR goes in the first bucket whose `maxLines` it does not exceed.
+ */
+export const SIZE_BUCKETS = [
+  { name: "S", maxLines: 50 },
+  { name: "M", maxLines: 250 },
+  { name: "L", maxLines: 1000 },
+  { name: "XL", maxLines: Infinity },
+] as const;
+export type SizeBucketName = (typeof SIZE_BUCKETS)[number]["name"];
+
+const linesChanged = (pr: PR) => pr.additions + pr.deletions;
+const sizeBucket = (lines: number): SizeBucketName =>
+  SIZE_BUCKETS.find((b) => lines <= b.maxLines)!.name;
+
+export type SizeBucketStats = {
+  prs: number;
+  hoursToFirstReview: number[];
+  hoursToMerge: number[];
+};
+
+/** Median PR size per author, and time to first review / merge per size bucket. */
+export function sizeStats(prs: PR[], includeBots: boolean) {
+  const linesByAuthor: Record<string, number[]> = {};
+  const buckets = Object.fromEntries(
+    SIZE_BUCKETS.map((b): [SizeBucketName, SizeBucketStats] => [
+      b.name, { prs: 0, hoursToFirstReview: [], hoursToMerge: [] },
+    ]),
+  ) as Record<SizeBucketName, SizeBucketStats>;
+
+  for (const pr of countedPRs(prs, includeBots)) {
+    const lines = linesChanged(pr);
+    (linesByAuthor[pr.author] ??= []).push(lines);
+    const b = buckets[sizeBucket(lines)];
+    b.prs++;
+    const firstAt = pr.reviews
+      .filter((r) => isReview(pr, r, includeBots))
+      .map((r) => r.submittedAt!)
+      .sort()[0];
+    if (firstAt) b.hoursToFirstReview.push(hours(pr.createdAt, firstAt));
+    if (pr.state === "MERGED" && pr.mergedAt) b.hoursToMerge.push(hours(pr.createdAt, pr.mergedAt));
+  }
+
+  const authors: Record<string, { prs: number; medianLines: number }> = Object.fromEntries(
+    Object.entries(linesByAuthor).map(([login, ls]) => [login, { prs: ls.length, medianLines: median(ls)! }]),
+  );
+  return { authors, buckets };
+}
+
+// ---------- repo review health (issue #14) ----------
+
+/** Flag a repo when more than this share of its merged PRs are **Unreviewed PRs**. */
+export const UNREVIEWED_SHARE_THRESHOLD = 0.5;
+/** Flag a repo when one reviewer has more than this share of its reviews (bus factor). */
+export const TOP_REVIEWER_SHARE_THRESHOLD = 0.5;
+/** Flag a repo whose reviews all come from this many distinct reviewers or fewer. */
+export const FEW_REVIEWERS_MAX = 2;
+/**
+ * Minimum sample before a repo is flagged: merged PRs for "mostly-unreviewed",
+ * reviewed PRs for the two reviewer flags. Keeps a repo with one or two PRs
+ * in the window from being flagged on noise.
+ */
+export const MIN_PRS_FOR_FLAGS = 5;
+
+export type RepoFlag = "mostly-unreviewed" | "top-reviewer-majority" | "few-reviewers";
+
+export type RepoHealth = {
+  prs: number;
+  merged: number;
+  /** merged PRs with no **Review** */
+  mergedUnreviewed: number;
+  /** PRs with at least one **Review** */
+  reviewedPRs: number;
+  /** reviewer login -> number of this repo's PRs they reviewed */
+  reviewers: Record<string, number>;
+  /** the reviewer of the most PRs; `share` is of all (PR, reviewer) pairs in the repo */
+  topReviewer: { login: string; prs: number; share: number } | null;
+  flags: RepoFlag[];
+};
+
+/**
+ * Per-repo review health. A reviewer counts once per PR, as in the reviewers
+ * table, so "reviews" here means (PR, reviewer) pairs.
+ */
+export function repoHealth(prs: PR[], includeBots: boolean): Record<string, RepoHealth> {
+  const repos: Record<string, RepoHealth> = {};
+  for (const pr of countedPRs(prs, includeBots)) {
+    const h = (repos[pr.repo] ??= {
+      prs: 0, merged: 0, mergedUnreviewed: 0, reviewedPRs: 0, reviewers: {}, topReviewer: null, flags: [],
+    });
+    h.prs++;
+    const reviewers = new Set(
+      pr.reviews.filter((r) => isReview(pr, r, includeBots)).map((r) => r.author!),
+    );
+    if (pr.state === "MERGED") {
+      h.merged++;
+      if (reviewers.size === 0) h.mergedUnreviewed++;
+    }
+    if (reviewers.size) h.reviewedPRs++;
+    for (const login of reviewers) h.reviewers[login] = (h.reviewers[login] ?? 0) + 1;
+  }
+
+  for (const h of Object.values(repos)) {
+    const counts = Object.entries(h.reviewers).sort(([, x], [, y]) => y - x);
+    const total = counts.reduce((n, [, c]) => n + c, 0);
+    if (counts.length) h.topReviewer = { login: counts[0][0], prs: counts[0][1], share: counts[0][1] / total };
+
+    if (h.merged >= MIN_PRS_FOR_FLAGS && h.mergedUnreviewed / h.merged > UNREVIEWED_SHARE_THRESHOLD) {
+      h.flags.push("mostly-unreviewed");
+    }
+    if (h.reviewedPRs >= MIN_PRS_FOR_FLAGS) {
+      if (h.topReviewer!.share > TOP_REVIEWER_SHARE_THRESHOLD) h.flags.push("top-reviewer-majority");
+      if (counts.length <= FEW_REVIEWERS_MAX) h.flags.push("few-reviewers");
+    }
+  }
+  return repos;
 }
