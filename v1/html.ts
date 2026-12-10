@@ -362,7 +362,7 @@ sup{font-size:.65em;margin-left:1px}
 `;
 
 export function renderHtml(r: Report): string {
-  const scope = r.team ? `team ${esc(r.team.slug)} in ${esc(r.org)}` : esc(r.org);
+  const scope = r.team ? `team ${esc(r.team.slug)} in ${esc(r.scope)}` : esc(r.scope);
   const sections: [string, string][] = [
     ["headline", "Headline"], ["trends", "Weekly trends"], ["timing", "Review timing"], ["load", "Review load"],
     ["pairings", "Author × reviewer"], ["repos", "Repos"], ["rubber-stamps", "Rubber-stamp approvals"],

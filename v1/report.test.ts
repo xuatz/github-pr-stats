@@ -146,7 +146,7 @@ test("headline counts opened, merged and merged-with-no-review PRs and the media
     }),
     pr("bob", { repo: "api", state: "OPEN" }),
   ], {
-    org: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
+    scope: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
     now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
   });
 
@@ -157,7 +157,7 @@ test("the HTML report escapes titles and logins", () => {
   const html = renderHtml(buildReport([
     pr("<b>mallory</b>", { title: "<script>alert(1)</script>", createdAt: "2026-10-01T09:00:00Z" }),
   ], {
-    org: "acme", since: "2026-10-01", until: "2026-12-10", includeBots: false,
+    scope: "acme", since: "2026-10-01", until: "2026-12-10", includeBots: false,
     now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
   }));
 
@@ -168,7 +168,7 @@ test("the HTML report escapes titles and logins", () => {
 
 describe("rubber-stamp approvals in the report", () => {
   const opts = {
-    org: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
+    scope: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
     now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
   };
   const prs = () => [
@@ -238,7 +238,7 @@ describe("rubber-stamp approvals in the report", () => {
 
 describe("leading vs follow-on approvals in the report", () => {
   const opts = {
-    org: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
+    scope: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
     now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
   };
   // 200 lines: bob's approval 10 min after creation is a rubber stamp; carol leads; dave follows.

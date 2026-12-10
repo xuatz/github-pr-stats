@@ -168,7 +168,8 @@ export const reportAsOf = (until: string, now: Date) =>
   new Date(Math.min(now.getTime(), Date.parse(until.slice(0, 10) + "T00:00:00Z") + DAY_MS));
 
 export type ReportOptions = {
-  org: string;
+  /** Human-readable scope: the org, or every owner for a multi-owner run (`scopeLabel`). */
+  scope: string;
   since: string;
   until: string;
   includeBots: boolean;

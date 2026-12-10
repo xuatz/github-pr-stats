@@ -7,6 +7,10 @@ import {
 import { createResponseCache, defaultCacheDir } from "./cache.ts";
 import { renderHtml } from "./html.ts";
 import { buildReport } from "./report.ts";
+import {
+  buildSearchBases, needsOrgList, type Owner, repoLabel, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
+  showsOwner, teamOrg,
+} from "./scope.ts";
 import { createdQualifier, dayWindow, type SearchWindow, splitWindow } from "./search-range.ts";
 import { splitReviewers } from "./team.ts";
 
@@ -22,17 +26,30 @@ import { splitReviewers } from "./team.ts";
  *   bun stats --org my-org --author alice --author bob
  *   bun stats --org my-org --repo my-repo --json out.json
  *   bun stats --org my-org --team my-team --html report.html
+ *   bun stats --org a --org b --personal
  */
 
-const HELP = `Options:
-  --org <org>          GitHub organization (required)
-  --team <slug>        only PRs authored by members of this team
+const HELP = `Scope (which owners' repos to search), first match wins:
+  1. --org <org>       this org (repeatable: one combined report)
+     --all-orgs        every org you're a member of (not with --org)
+     --personal        repos owned by your account; combines with
+                       --org or --all-orgs
+  2. $GITHUB_PR_STATS_ORG, same as one --org
+  3. your personal repos, if you're a member of no org
+  4. otherwise an error listing your orgs (even just one): pick a scope
+  With more than one owner, repos are shown as owner/name.
+
+Options:
+  --team <slug>        only PRs authored by members of this team (needs
+                       a scope of exactly one org)
   --author <login>     only PRs authored by this user (repeatable)
-  --repo <name>        only PRs in this repo (repeatable)
+  --repo <name>        only PRs in this repo (repeatable); owner/name, or
+                       a bare name when the scope has one owner
   --exclude-author <login>
                        drop PRs authored by this user (repeatable)
   --exclude-repo <name>
-                       drop PRs in this repo (repeatable)
+                       drop PRs in this repo (repeatable); owner/name or
+                       name, as for --repo
   --since <date>       PRs created on/after this date (default: 90 days ago)
   --until <date>       PRs created on/before this date (default: today)
   --include-bots       keep PRs/reviews by bots (excluded by default)
@@ -55,7 +72,9 @@ try {
   ({ values: args } = parseArgs({
     args: Bun.argv.slice(2),
     options: {
-      org: { type: "string" },
+      org: { type: "string", multiple: true, default: [] },
+      "all-orgs": { type: "boolean", default: false },
+      personal: { type: "boolean", default: false },
       team: { type: "string" },
       since: { type: "string" },
       until: { type: "string" },
@@ -78,9 +97,9 @@ try {
   process.exit(1);
 }
 
-if (args.help || !args.org) {
+if (args.help) {
   console.log(HELP);
-  process.exit(args.help ? 0 : 1);
+  process.exit(0);
 }
 
 /** A non-negative number flag, or its default when unset; exits on anything else. */
@@ -99,7 +118,12 @@ const rubberStamp: RubberStampThresholds = {
   maxHours: numberFlag("rubber-stamp-max-hours", args["rubber-stamp-max-hours"], DEFAULT_RUBBER_STAMP.maxHours),
 };
 
-const org = args.org;
+const scopeFlags: ScopeFlags = {
+  orgs: args.org,
+  allOrgs: args["all-orgs"],
+  personal: args.personal,
+  envOrg: process.env.GITHUB_PR_STATS_ORG,
+};
 const today = new Date().toISOString().slice(0, 10);
 const since = args.since ??
   new Date(Date.now() - 90 * 86400_000).toISOString().slice(0, 10);
@@ -132,7 +156,7 @@ query ($q: String!, $cursor: String) {
       ... on PullRequest {
         id number title url state createdAt mergedAt
         additions deletions changedFiles
-        repository { name }
+        repository { name nameWithOwner }
         author { login __typename }
         reviews(first: 100) {
           totalCount
@@ -169,7 +193,7 @@ type RawPullRequest = {
   state: PR["state"];
   createdAt: string;
   mergedAt: string | null;
-  repository: { name: string };
+  repository: { name: string; nameWithOwner: string };
   author: RawActor;
   reviews: { totalCount: number; nodes: RawReview[] };
   // Draft-adjusted review timing and the unreviewed-PR split.
@@ -195,6 +219,8 @@ type SearchResponse = {
 };
 
 let lastRateLimit = null as SearchResponse["rateLimit"] | null;
+/** Set once the scope is known: name repos `owner/name` when it spans several owners. */
+let showOwner = false;
 
 const isBotActor = (a: { login: string; __typename: string } | null) =>
   !!a && (a.__typename === "Bot" || a.login.endsWith("[bot]"));
@@ -226,7 +252,7 @@ async function searchPRs(
       if (!n?.id) continue;
       prs.push({
         id: n.id,
-        repo: n.repository.name,
+        repo: repoLabel(n.repository, showOwner),
         number: n.number,
         title: n.title,
         url: n.url,
@@ -285,7 +311,7 @@ async function searchRange(base: string, range: SearchWindow): Promise<PR[]> {
   return (await searchPRs(q, first)).prs;
 }
 
-async function getTeamMembers(teamSlug: string): Promise<string[]> {
+async function getTeamMembers(org: string, teamSlug: string): Promise<string[]> {
   const params = { org, team_slug: teamSlug, per_page: 100 };
   const members = await cache.through(
     { endpoint: "GET /orgs/{org}/teams/{team_slug}/members", params },
@@ -304,82 +330,59 @@ const fmtH = (h: number | null) =>
 /** GitHub rejects (or truncates) search queries longer than this. */
 const MAX_QUERY_LENGTH = 256;
 
-/**
- * The search queries to run, without the `created:` range.
- *
- * Exclusions that name something we'd search for one query each (an
- * `--author`/team member, a `--repo`) drop it from that list, so no query is
- * spent on it. The rest become `-author:`/`-repo:` qualifiers, so excluded PRs
- * aren't fetched at all. Logins and repo names are matched case-insensitively,
- * as GitHub does.
- */
-function buildSearchBases(opts: {
-  org: string;
-  authors: string[];
-  repos: string[];
-  excludeAuthors: string[];
-  excludeRepos: string[];
-}): { queries: string[]; notes: string[] } {
-  const notes: string[] = [];
-  const lower = (xs: string[]) => new Set(xs.map((x) => x.toLowerCase()));
-  // Accept `--exclude-repo org/name` as well as the bare name `--repo` takes.
-  const repoName = (r: string) =>
-    r.toLowerCase().startsWith(`${opts.org.toLowerCase()}/`) ? r.slice(opts.org.length + 1) : r;
-  const exAuthors = lower(opts.excludeAuthors);
-  const exRepos = lower(opts.excludeRepos.map(repoName));
-  const uniq = (xs: string[]) => [...new Map(xs.map((x) => [x.toLowerCase(), x])).values()];
+// ---------- scope ----------
 
-  const authors = uniq(opts.authors).filter((a) => !exAuthors.has(a.toLowerCase()));
-  const repos = uniq(opts.repos).filter((r) => !exRepos.has(r.toLowerCase()));
-  if (opts.authors.length && exAuthors.size) {
-    const dropped = uniq(opts.authors).length - authors.length;
-    notes.push(`Excluded ${dropped} of ${uniq(opts.authors).length} authors from the author list`);
-  }
-  if (opts.repos.length && exRepos.size) {
-    const dropped = uniq(opts.repos).length - repos.length;
-    notes.push(`Excluded ${dropped} of ${uniq(opts.repos).length} repos from the repo list`);
-  }
-  if ((opts.authors.length && !authors.length) || (opts.repos.length && !repos.length)) {
-    return { queries: [], notes };
-  }
+function exitWithError(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
 
-  // With an author list each query already names one author, so -author: adds nothing.
-  const negAuthors = authors.length ? [] : [...exAuthors].map((a) => `-author:${a}`);
-  // With a repo list each query already names one repo, so -repo: adds nothing.
-  const negRepos = repos.length ? [] : [...exRepos].map((r) => `-repo:${opts.org}/${r}`);
-  const exclusions = [...negAuthors, ...negRepos].join(" ");
+/** The owners to search (#30); fetches the user's orgs only when the choice depends on them. */
+async function chooseScope(login: string): Promise<Owner[]> {
+  const memberOrgs = needsOrgList(scopeFlags)
+    ? (await octokit.paginate(octokit.rest.orgs.listForAuthenticatedUser, { per_page: 100 })).map((o) => o.login)
+    : [];
+  const resolved = resolveScope({ ...scopeFlags, memberOrgs, login });
+  if ("error" in resolved) exitWithError(resolved.error);
+  for (const note of resolved.notes) console.log(note);
+  showOwner = showsOwner(resolved.owners);
+  return resolved.owners;
+}
 
-  const scopes = repos.length ? repos.map((r) => `repo:${opts.org}/${r}`) : [`org:${opts.org}`];
-  const authorScopes = authors.length ? authors.map((a) => `author:${a}`) : [""];
-  const queries = scopes.flatMap((scope) =>
-    authorScopes.map((author) =>
-      `${scope} is:pr ${author} ${exclusions}`.trim().replace(/\s+/g, " ")
-    )
-  );
-  return { queries, notes };
+/** `--repo`/`--exclude-repo` values as repos in scope; exits on an ambiguous or out-of-scope one. */
+function repoRefs(flag: string, values: string[], owners: Owner[]) {
+  const r = resolveRepoRefs(flag, values, owners);
+  if ("error" in r) exitWithError(r.error);
+  return r.repos;
 }
 
 // ---------- main ----------
 
 if (import.meta.main) {
   const { data: me } = await octokit.rest.users.getAuthenticated();
-  console.log(`Hello, ${me.login}. Org: ${org}, PRs created ${since}..${until}`);
+  const owners = await chooseScope(me.login);
+  const scope = scopeLabel(owners);
+  console.log(`Hello, ${me.login}. Scope: ${scope}, PRs created ${since}..${until}`);
+  const repoFilter = repoRefs("--repo", args.repo, owners);
+  const excludeRepoFilter = repoRefs("--exclude-repo", args["exclude-repo"], owners);
 
   let authorFilter: string[] = args.author;
   // The whole team, before --exclude-author: membership doesn't depend on filtering.
   let teamMembers: string[] | null = null;
   if (args.team) {
-    teamMembers = await getTeamMembers(args.team);
+    const t = teamOrg(owners);
+    if ("error" in t) exitWithError(t.error);
+    teamMembers = await getTeamMembers(t.org, args.team);
     console.log(`Team ${args.team}: ${teamMembers.length} members`);
     authorFilter = [...authorFilter, ...teamMembers];
   }
 
   const bases = buildSearchBases({
-    org,
+    owners,
     authors: authorFilter,
-    repos: args.repo,
+    repos: repoFilter,
     excludeAuthors: args["exclude-author"],
-    excludeRepos: args["exclude-repo"],
+    excludeRepos: excludeRepoFilter,
   });
   for (const note of bases.notes) console.log(note);
   if (bases.queries.length === 0) {
@@ -581,7 +584,7 @@ if (import.meta.main) {
       args.json,
       JSON.stringify(
         {
-          org, since, until, generatedAt: new Date().toISOString(),
+          scope, owners, since, until, generatedAt: new Date().toISOString(),
           ...(team && { team: args.team, teamMembers, reviewLoad: team.load }),
           authors,
           reviewers: Object.fromEntries(
@@ -616,7 +619,7 @@ if (import.meta.main) {
 
   if (args.html) {
     const report = buildReport(prs, {
-      org, since, until,
+      scope, since, until,
       includeBots: args["include-bots"],
       now: new Date(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,

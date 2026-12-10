@@ -10,8 +10,29 @@ bun run stats --org my-org --author alice --since 2026-10-01
 bun run stats --org my-org --repo my-repo --json out.json     # every author, one repo
 bun run stats --org my-org --exclude-author bigbot --exclude-repo sandbox
 bun run stats --org my-org --team my-team --html report.html # also write an HTML report
+bun run stats --org org-a --org org-b --personal       # two orgs plus your own repos
+bun run stats --all-orgs                                # every org you belong to
 bun run stats --help
 ```
+
+### Scope
+
+The scope is which accounts' repos are searched. The script picks it in this order, and the first that applies wins:
+
+1. **Flags**: `--org <name>` (repeatable), `--all-orgs` and/or `--personal`.
+2. **`GITHUB_PR_STATS_ORG`**, if set and no scope flag is given. It works like one `--org`.
+3. **Your personal repos**, if you're a member of no org. The script prints a line saying so.
+4. **Otherwise it stops with an error** that lists your orgs and the flags to choose with. That includes the case where you belong to exactly one org, because you might want only your personal repos. It never prompts.
+
+- `--org a --org b` makes one combined report over both orgs.
+- `--all-orgs` is every org you're a member of, printed before fetching starts. It can't be combined with `--org`, and doesn't include your personal repos.
+- `--personal` is the repos owned by your own account (`user:<login>`). On its own it's only those repos; with `--org` it adds them to that org; with `--all-orgs` it covers everything.
+
+The script lists your orgs (`GET /user/orgs`, one request) only when the choice depends on them: with `--all-orgs`, or when no scope flag or `GITHUB_PR_STATS_ORG` is given.
+
+When the scope covers more than one owner, repos are named `owner/name` everywhere: console tables, the HTML report and `--json` (`prs[].repo`, the keys of `repos`), so two orgs' repos with the same name aren't merged. With one owner they keep their short name. `--json` has `scope` (a readable label) and `owners` (`[{ kind: "org" | "user", login }]`).
+
+`--repo` and `--exclude-repo` take `owner/name`, whose owner must be in the scope. A bare name works when the scope has one owner, and is an error when it has several. `--team` needs a scope of exactly one org: several owners, or only your personal repos, is an error.
 
 ### Response cache
 
@@ -24,7 +45,7 @@ Each raw GitHub response (every GraphQL search page, and the team member list fo
 
 When some responses came from the cache, the script says how many, and the GraphQL rate limit it prints may be from a cached response.
 
-`--exclude-author <login>` and `--exclude-repo <name>` (both repeatable) leave out PRs by that author or in that repo, for example one prolific author or a repo that doesn't use reviews, so they don't dominate the totals and medians. On an org-wide search they become `-author:` / `-repo:` search qualifiers, so the excluded PRs are never fetched. With `--team` or `--author` an excluded login is dropped from the author list instead, and with `--repo` an excluded repo is dropped from the repo list. GitHub caps a search query at 256 characters, and over that limit it can return no results without an error, so the script warns when a query is too long. That happens after roughly 7 exclusions of long names.
+`--exclude-author <login>` and `--exclude-repo <name>` (both repeatable; `--exclude-repo` also takes `owner/name`, see [Scope](#scope)) leave out PRs by that author or in that repo, for example one prolific author or a repo that doesn't use reviews, so they don't dominate the totals and medians. On an org-wide search they become `-author:` / `-repo:` search qualifiers, so the excluded PRs are never fetched. With `--team` or `--author` an excluded login is dropped from the author list instead, and with `--repo` an excluded repo is dropped from the repo list. GitHub caps a search query at 256 characters, and over that limit it can return no results without an error, so the script warns when a query is too long. That happens after roughly 7 exclusions of long names.
 
 It prints these tables: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, possible rubber-stamp approvals, leading vs follow-on approvals per reviewer, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the rubber-stamp list (`rubberStamps`), leading vs follow-on approvals (`approvers`) and repo health (`repos`).
 
