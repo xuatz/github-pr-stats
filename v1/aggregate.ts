@@ -108,6 +108,81 @@ export function hoursToFirstReview(pr: PR, includeBots: boolean): number | null 
   return firstAt ? hours(waitStart(pr, firstAt), firstAt) : null;
 }
 
+// ---------- approvals (issue #26) ----------
+
+/**
+ * The first review in state APPROVED by someone other than the PR author
+ * (bots only with `includeBots`), or null if nobody approved it. Comments and
+ * change requests before it don't count.
+ */
+export function firstApproval(pr: PR, includeBots: boolean): Review | null {
+  return pr.reviews
+    .filter((r) => r.state === "APPROVED" && isReview(pr, r, includeBots))
+    .reduce<Review | null>((x, y) => (x && x.submittedAt! <= y.submittedAt! ? x : y), null);
+}
+
+/**
+ * Hours from `waitStart()` to a submitted review, the same clock as
+ * **Time to first review**: an approval given while still a draft counts from creation.
+ */
+export const hoursToApproval = (pr: PR, approval: Review) =>
+  hours(waitStart(pr, approval.submittedAt!), approval.submittedAt!);
+
+/** **Time to first approval** for one PR, in hours, or null if nobody approved it. */
+export function hoursToFirstApproval(pr: PR, includeBots: boolean): number | null {
+  const a = firstApproval(pr, includeBots);
+  return a ? hoursToApproval(pr, a) : null;
+}
+
+/** The two **Rubber-stamp approval** thresholds: `--rubber-stamp-min-lines` and `--rubber-stamp-max-hours`. */
+export type RubberStampThresholds = {
+  /** The PR's final size must be more than this many lines. */
+  minLines: number;
+  /** The approval must come this many hours after `waitStart()`, or sooner. */
+  maxHours: number;
+};
+export const DEFAULT_RUBBER_STAMP: RubberStampThresholds = { minLines: 50, maxHours: 1 };
+
+/**
+ * Whether `approval` is a **Rubber-stamp approval**: an APPROVED review on a
+ * PR whose final size is more than `minLines`, given within `maxHours` of
+ * `waitStart()`. It takes any approval, not only the first, so a per-approval
+ * breakdown can classify each one. The caller decides who counts (`isReview`).
+ * It only measures elapsed time: a prompt to look at the PR, not a verdict.
+ */
+export const isRubberStamp = (pr: PR, approval: Review, t: RubberStampThresholds = DEFAULT_RUBBER_STAMP) =>
+  approval.state === "APPROVED" && !!approval.submittedAt &&
+  finalPRSize(pr) > t.minLines && hoursToApproval(pr, approval) <= t.maxHours;
+
+export type RubberStampPR = {
+  repo: string; number: number; title: string; url: string; author: string;
+  /** Final PR size (additions + deletions), not the size when it was approved. */
+  finalLines: number;
+  changedFiles: number;
+  hoursToFirstApproval: number;
+};
+
+/**
+ * PRs whose first approval was a **Rubber-stamp approval**, largest first.
+ * The flag is per PR: the approver is left out on purpose.
+ */
+export function rubberStampPRs(
+  prs: PR[],
+  includeBots: boolean,
+  t: RubberStampThresholds = DEFAULT_RUBBER_STAMP,
+): RubberStampPR[] {
+  return countedPRs(prs, includeBots)
+    .flatMap((pr) => {
+      const a = firstApproval(pr, includeBots);
+      if (!a || !isRubberStamp(pr, a, t)) return [];
+      return [{
+        repo: pr.repo, number: pr.number, title: pr.title, url: pr.url, author: pr.author,
+        finalLines: finalPRSize(pr), changedFiles: pr.changedFiles, hoursToFirstApproval: hoursToApproval(pr, a),
+      }];
+    })
+    .sort((x, y) => y.finalLines - x.finalLines || x.hoursToFirstApproval - y.hoursToFirstApproval);
+}
+
 function unreviewedBucket(pr: PR, includeBots: boolean): keyof UnreviewedSplit {
   const commentedByOther = pr.comments.some(
     (c) => c.author && c.author !== pr.author && (includeBots || !c.isBot),
@@ -185,27 +260,35 @@ export const SIZE_BUCKETS = [
 ] as const;
 export type SizeBucketName = (typeof SIZE_BUCKETS)[number]["name"];
 
-const linesChanged = (pr: PR) => pr.additions + pr.deletions;
+/**
+ * Final PR size: additions + deletions as fetched, not at the time of any
+ * review (which commit a review was made on isn't fetched).
+ */
+export function finalPRSize(pr: PR) {
+  return pr.additions + pr.deletions;
+}
 const sizeBucket = (lines: number): SizeBucketName =>
   SIZE_BUCKETS.find((b) => lines <= b.maxLines)!.name;
 
 export type SizeBucketStats = {
   prs: number;
   hoursToFirstReview: number[];
+  /** **Time to first approval** of each approved PR; its length is the approved PR count. */
+  hoursToFirstApproval: number[];
   hoursToMerge: number[];
 };
 
-/** Median PR size per author, and time to first review / merge per size bucket. */
+/** Median PR size per author, and time to first review / approval / merge per size bucket. */
 export function sizeStats(prs: PR[], includeBots: boolean) {
   const linesByAuthor: Record<string, number[]> = {};
   const buckets = Object.fromEntries(
     SIZE_BUCKETS.map((b): [SizeBucketName, SizeBucketStats] => [
-      b.name, { prs: 0, hoursToFirstReview: [], hoursToMerge: [] },
+      b.name, { prs: 0, hoursToFirstReview: [], hoursToFirstApproval: [], hoursToMerge: [] },
     ]),
   ) as Record<SizeBucketName, SizeBucketStats>;
 
   for (const pr of countedPRs(prs, includeBots)) {
-    const lines = linesChanged(pr);
+    const lines = finalPRSize(pr);
     (linesByAuthor[pr.author] ??= []).push(lines);
     const b = buckets[sizeBucket(lines)];
     b.prs++;
@@ -214,6 +297,8 @@ export function sizeStats(prs: PR[], includeBots: boolean) {
       .map((r) => r.submittedAt!)
       .sort()[0];
     if (firstAt) b.hoursToFirstReview.push(hours(waitStart(pr, firstAt), firstAt));
+    const approvalHours = hoursToFirstApproval(pr, includeBots);
+    if (approvalHours !== null) b.hoursToFirstApproval.push(approvalHours);
     if (pr.state === "MERGED" && pr.mergedAt) b.hoursToMerge.push(hours(pr.createdAt, pr.mergedAt));
   }
 

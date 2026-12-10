@@ -4,8 +4,8 @@
 // the shared rule in aggregate.ts (`isReview`, `countedPRs`), never re-derived.
 
 import {
-  aggregate, countedPRs, hoursToFirstReview, isReview, median, type PR, repoHealth,
-  type ReviewerStats, sizeStats,
+  aggregate, countedPRs, DEFAULT_RUBBER_STAMP, hoursToFirstReview, isReview, median, type PR, repoHealth,
+  type ReviewerStats, rubberStampPRs, type RubberStampThresholds, sizeStats,
 } from "./aggregate.ts";
 
 const DAY_MS = 86400_000;
@@ -176,6 +176,8 @@ export type ReportOptions = {
   /** IANA time zone for the review hour-of-day chart. */
   timeZone: string;
   team?: { slug: string; inTeam: Record<string, boolean> };
+  /** **Rubber-stamp approval** thresholds; `DEFAULT_RUBBER_STAMP` if left out. */
+  rubberStamp?: RubberStampThresholds;
 };
 
 /** Everything the HTML report shows, from the PRs one run fetched. */
@@ -188,6 +190,7 @@ export function buildReport(prs: PR[], opts: ReportOptions) {
   const allTtfr = Object.values(authors).flatMap((a) => a.hoursToFirstReview);
   const asOf = reportAsOf(opts.until, opts.now);
   const stale = staleOpenPRs(prs, includeBots, asOf);
+  const rubberStamp = opts.rubberStamp ?? DEFAULT_RUBBER_STAMP;
 
   const repoList = Object.values(repos);
   const merged = repoList.reduce((n, h) => n + h.merged, 0);
@@ -216,6 +219,8 @@ export function buildReport(prs: PR[], opts: ReportOptions) {
     repos,
     sizes,
     stale,
+    rubberStamp,
+    rubberStamps: rubberStampPRs(prs, includeBots, rubberStamp),
   };
 }
 

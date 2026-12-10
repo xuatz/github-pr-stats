@@ -1,7 +1,8 @@
 import { parseArgs } from "node:util";
 import { Octokit } from "octokit";
 import {
-  aggregate, median, type PR, repoHealth, type Review, SIZE_BUCKETS, sizeStats,
+  aggregate, DEFAULT_RUBBER_STAMP, median, type PR, repoHealth, type Review, rubberStampPRs,
+  type RubberStampThresholds, SIZE_BUCKETS, sizeStats,
 } from "./aggregate.ts";
 import { renderHtml } from "./html.ts";
 import { buildReport } from "./report.ts";
@@ -33,6 +34,12 @@ const HELP = `Options:
   --since <date>       PRs created on/after this date (default: 90 days ago)
   --until <date>       PRs created on/before this date (default: today)
   --include-bots       keep PRs/reviews by bots (excluded by default)
+  --rubber-stamp-min-lines <n>
+                       flag a first approval as a rubber-stamp approval only on
+                       PRs over n lines, final PR size (default ${DEFAULT_RUBBER_STAMP.minLines})
+  --rubber-stamp-max-hours <h>
+                       ...and only if it came within h hours of the PR being
+                       ready for review (default ${DEFAULT_RUBBER_STAMP.maxHours})
   --json <path>        also write raw PRs + aggregates to a JSON file
   --html <path>        also write a self-contained HTML report (trends,
                        review load, author x reviewer pairs, repos, stale PRs)
@@ -54,6 +61,8 @@ try {
       "exclude-author": { type: "string", multiple: true, default: [] },
       "exclude-repo": { type: "string", multiple: true, default: [] },
       "include-bots": { type: "boolean", default: false },
+      "rubber-stamp-min-lines": { type: "string" },
+      "rubber-stamp-max-hours": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   }));
@@ -67,6 +76,22 @@ if (args.help || !args.org) {
   console.log(HELP);
   process.exit(args.help ? 0 : 1);
 }
+
+/** A non-negative number flag, or its default when unset; exits on anything else. */
+function numberFlag(name: string, value: string | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (value.trim() === "" || !Number.isFinite(n) || n < 0) {
+    console.error(`--${name} must be a non-negative number, got "${value}"\n`);
+    console.log(HELP);
+    process.exit(1);
+  }
+  return n;
+}
+const rubberStamp: RubberStampThresholds = {
+  minLines: numberFlag("rubber-stamp-min-lines", args["rubber-stamp-min-lines"], DEFAULT_RUBBER_STAMP.minLines),
+  maxHours: numberFlag("rubber-stamp-max-hours", args["rubber-stamp-max-hours"], DEFAULT_RUBBER_STAMP.maxHours),
+};
 
 const org = args.org;
 const today = new Date().toISOString().slice(0, 10);
@@ -459,19 +484,45 @@ if (import.meta.main) {
       .map(([login, s]) => ({ author: login, PRs: s.prs, "median lines": s.medianLines })),
   );
 
-  console.log("\n=== Review and merge time by PR size ===");
+  console.log("\n=== Review, approval and merge time by final PR size ===");
   console.table(
     SIZE_BUCKETS.map((b, i) => {
       const s = sizes.buckets[b.name];
       const from = i === 0 ? 0 : SIZE_BUCKETS[i - 1].maxLines + 1;
       return {
         size: b.name,
-        lines: b.maxLines === Infinity ? `${from}+` : `${from}-${b.maxLines}`,
+        "final lines": b.maxLines === Infinity ? `${from}+` : `${from}-${b.maxLines}`,
         PRs: s.prs,
         "median 1st review": fmtH(median(s.hoursToFirstReview)),
+        approved: s.hoursToFirstApproval.length,
+        "median 1st approval": fmtH(median(s.hoursToFirstApproval)),
         "median merge": fmtH(median(s.hoursToMerge)),
       };
     }),
+  );
+
+  const rubberStamps = rubberStampPRs(prs, args["include-bots"], rubberStamp);
+  console.log(
+    `\n=== Possible rubber-stamp approvals (first approval within ${rubberStamp.maxHours}h, ` +
+      `final PR size over ${rubberStamp.minLines} lines) ===`,
+  );
+  if (rubberStamps.length) {
+    console.table(
+      rubberStamps.map((p) => ({
+        PR: `${p.repo}#${p.number}`,
+        title: p.title,
+        author: p.author,
+        "final lines": p.finalLines,
+        files: p.changedFiles,
+        "1st approval": fmtH(p.hoursToFirstApproval),
+        url: p.url,
+      })),
+    );
+  } else {
+    console.log("None.");
+  }
+  console.log(
+    "Elapsed time only: a prompt to look at the PR and its review context, not a verdict on the review.",
   );
 
   const repos = repoHealth(prs, args["include-bots"]);
@@ -512,6 +563,7 @@ if (import.meta.main) {
           ),
           pairs,
           sizes,
+          rubberStamps: { thresholds: rubberStamp, prs: rubberStamps },
           repos,
           prs,
         },
@@ -528,6 +580,7 @@ if (import.meta.main) {
       includeBots: args["include-bots"],
       now: new Date(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      rubberStamp,
       ...(team && args.team && { team: { slug: args.team, inTeam: team.inTeam } }),
     });
     await Bun.write(args.html, renderHtml(report));

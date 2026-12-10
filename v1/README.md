@@ -15,7 +15,7 @@ bun run stats --help
 
 `--exclude-author <login>` and `--exclude-repo <name>` (both repeatable) leave out PRs by that author or in that repo, for example one prolific author or a repo that doesn't use reviews, so they don't dominate the totals and medians. On an org-wide search they become `-author:` / `-repo:` search qualifiers, so the excluded PRs are never fetched. With `--team` or `--author` an excluded login is dropped from the author list instead, and with `--repo` an excluded repo is dropped from the repo list. GitHub caps a search query at 256 characters, and over that limit it can return no results without an error, so the script warns when a query is too long. That happens after roughly 7 exclusions of long names.
 
-It prints these tables: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`) and repo health (`repos`).
+It prints these tables: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, possible rubber-stamp approvals, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the rubber-stamp list (`rubberStamps`) and repo health (`repos`).
 
 ### HTML report
 
@@ -26,12 +26,13 @@ It prints these tables: PR authors, unreviewed PRs by what happened instead (com
 - Review timing: the time-to-first-review distribution, and reviews by hour of day in the time zone of the machine that ran the script.
 - Review load: reviews per reviewer and a load-concentration curve (the share of all reviews done by the top N reviewers).
 - Author × reviewer: a heatmap of the top 15 authors and reviewers, and the busiest pairs with whether they review each other.
-- Repos: the repo review health table below, plus review and merge time by PR size.
+- Repos: the repo review health table below, plus review, approval and merge time by final PR size.
+- Possible rubber-stamp approvals: the flagged PR list described under [Rubber-stamp approvals](#rubber-stamp-approvals).
 - Open PRs older than three weeks, measured to the end of `--until` or to now, whichever is earlier. A PR's state is its state now, so with a past `--until` a PR merged since then is not listed.
 
 ### PR size
 
-Size is lines changed: additions + deletions. The script reports each author's median PR size, and the median time to first review and to merge for each size bucket:
+Size is lines changed: additions + deletions. It is the final PR size, as the PR stands when the script runs, not the size when it was reviewed or approved (which commit a review was made on isn't fetched). The script reports each author's median PR size, and for each size bucket the PR count, the median time to first review, the number of approved PRs, the median time to first approval and the median time to merge:
 
 | Bucket | Lines changed |
 | ------ | ------------- |
@@ -41,6 +42,17 @@ Size is lines changed: additions + deletions. The script reports each author's m
 | XL     | 1001+         |
 
 The buckets are `SIZE_BUCKETS` in `aggregate.ts`.
+
+Time to first approval is the time to the first review in state approved by someone other than the author, with the same clock as time to first review: from ready for review, or from creation for a PR opened ready or approved while still a draft. Comments and change requests before it don't stop the clock. Bot approvals count only with `--include-bots`.
+
+### Rubber-stamp approvals
+
+A PR is listed as a possible rubber-stamp approval when its first approval came soon after it started waiting for review and the PR is large. By default that is a final PR size of more than 50 lines and an approval within 1 hour (exactly 50 lines is not flagged; exactly 1 hour is). Change the thresholds with:
+
+- `--rubber-stamp-min-lines <n>`: the PR must be more than `n` lines (default 50).
+- `--rubber-stamp-max-hours <h>`: the first approval must come within `h` hours (default 1; fractions such as `0.5` work).
+
+Each listed PR shows repo#number, title, author, final PR size, files changed and time to first approval. The flag is per PR: the list has no approver, and nothing counts rubber-stamp approvals per reviewer. It measures elapsed time only, so treat it as a prompt to look at the PR and its review context, not as a verdict. The list is printed in the console, is a section in the `--html` report, and is `rubberStamps` in `--json` (`{ thresholds: { minLines, maxHours }, prs: [...] }`).
 
 ### Repo review health
 

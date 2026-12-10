@@ -263,12 +263,31 @@ function repos(r: Report) {
     const s = r.sizes.buckets[b.name];
     const from = i === 0 ? 0 : SIZE_BUCKETS[i - 1].maxLines + 1;
     return [b.name, b.maxLines === Infinity ? `${from}+` : `${from}–${b.maxLines}`, String(s.prs),
-      fmtH(median(s.hoursToFirstReview)), fmtH(median(s.hoursToMerge))];
+      fmtH(median(s.hoursToFirstReview)), String(s.hoursToFirstApproval.length),
+      fmtH(median(s.hoursToFirstApproval)), fmtH(median(s.hoursToMerge))];
   });
   return `<section id="repos"><h2>Repos</h2>` +
     table(["Repo", "PRs", "Merged", "Merged unreviewed", "Distinct reviewers", "Top reviewer (share)", "Flags"], rows, [1, 2, 3, 4]) +
-    `<h3>Review and merge time by PR size</h3>` +
-    table(["Size", "Lines changed", "PRs", "Median 1st review", "Median merge"], sizeRows, [2, 3, 4]) +
+    `<h3>Review, approval and merge time by final PR size</h3>` +
+    `<p class="muted">Final PR size is lines changed (additions + deletions) as the PR stands now, not when it was reviewed.</p>` +
+    table(["Size", "Lines changed (final)", "PRs", "Median 1st review", "Approved PRs", "Median 1st approval", "Median merge"],
+      sizeRows, [2, 3, 4, 5, 6]) +
+    `</section>`;
+}
+
+function rubberStamps(r: Report) {
+  const { minLines, maxHours } = r.rubberStamp;
+  const rows = r.rubberStamps.map((p) => [
+    `<a href="${esc(p.url)}">${esc(p.repo)}#${p.number}</a>`,
+    esc(p.title), esc(p.author), String(p.finalLines), String(p.changedFiles), fmtH(p.hoursToFirstApproval),
+  ]);
+  return `<section id="rubber-stamps"><h2>Possible rubber-stamp approvals</h2>` +
+    `<p class="muted">PRs whose first approval came within ${esc(maxHours)}h of being ready for review, ` +
+    `with a final PR size over ${esc(minLines)} lines. This only measures elapsed time: treat it as a prompt ` +
+    `to look at the PR and its review context, not as a verdict on the review.</p>` +
+    (rows.length
+      ? table(["PR", "Title", "Author", "Final PR size (lines)", "Files changed", "Time to first approval"], rows, [3, 4, 5])
+      : `<p>None.</p>`) +
     `</section>`;
 }
 
@@ -326,7 +345,8 @@ export function renderHtml(r: Report): string {
   const scope = r.team ? `team ${esc(r.team.slug)} in ${esc(r.org)}` : esc(r.org);
   const sections: [string, string][] = [
     ["headline", "Headline"], ["trends", "Weekly trends"], ["timing", "Review timing"], ["load", "Review load"],
-    ["pairings", "Author × reviewer"], ["repos", "Repos"], ["stale", "Stale open PRs"],
+    ["pairings", "Author × reviewer"], ["repos", "Repos"], ["rubber-stamps", "Rubber-stamp approvals"],
+    ["stale", "Stale open PRs"],
   ];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -343,6 +363,7 @@ ${timing(r)}
 ${load(r)}
 ${pairings(r)}
 ${repos(r)}
+${rubberStamps(r)}
 ${stale(r)}
 </main></body></html>
 `;

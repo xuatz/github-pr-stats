@@ -23,3 +23,11 @@ _Avoid_: No review, unreviewed (as a loose adjective for "nobody looked")
 **Time to first review**:
 Hours from when a pull request started waiting for review to its first **Review**. A PR opened as a draft starts waiting when it is marked ready for review; time spent as a draft doesn't count. A **Review** given while the PR was still a draft is timed from creation.
 _Avoid_: Response time measured from creation (for draft PRs)
+
+**Time to first approval**:
+Hours from when a pull request started waiting for review (the same start as **Time to first review**) to its first **Review** in state approved. Approvals by the author don't count, and bot approvals count only with `--include-bots`. Comments and change requests before it don't stop the clock.
+_Avoid_: Approval time measured from creation (for draft PRs), time to first review (for approvals)
+
+**Rubber-stamp approval**:
+An approval given soon after a large pull request started waiting for review: by default, on a PR of more than 50 lines (final PR size: additions + deletions as the PR stands now) within 1 hour. It measures elapsed time only, so it is a prompt to look at the PR and its review context, not a verdict on the review. It is flagged per PR, never counted per reviewer.
+_Avoid_: Bad review, lazy approval

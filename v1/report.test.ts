@@ -165,3 +165,73 @@ test("the HTML report escapes titles and logins", () => {
   expect(html).toContain("&lt;b&gt;mallory&lt;/b&gt;");
   expect(html).not.toContain("<script");
 });
+
+describe("rubber-stamp approvals in the report", () => {
+  const opts = {
+    org: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
+    now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
+  };
+  const prs = () => [
+    // 51 lines, approved exactly 1h after creation, after a change request: flagged.
+    pr("alice", {
+      title: "Edge <case>", additions: 51, deletions: 0, changedFiles: 3,
+      reviews: [
+        review("carol", "CHANGES_REQUESTED", "2026-11-02T09:10:00Z"),
+        review("bob", "APPROVED", "2026-11-02T10:00:00Z"),
+      ],
+    }),
+    // Exactly 50 lines, approved in 10 min: not flagged.
+    pr("alice", { additions: 50, deletions: 0, reviews: [review("bob", "APPROVED", "2026-11-02T09:10:00Z")] }),
+    // Draft approved 30 min after creation (timed from creation): flagged.
+    pr("bob", {
+      additions: 400, deletions: 100, changedFiles: 9, readyForReviewAt: "2026-11-05T09:00:00Z",
+      reviews: [review("carol", "APPROVED", "2026-11-02T09:30:00Z")],
+    }),
+    // Approved 30 min after ready for review, two days after creation: flagged.
+    pr("dave", {
+      additions: 200, deletions: 0, changedFiles: 4, readyForReviewAt: "2026-11-04T09:00:00Z",
+      reviews: [review("erin", "APPROVED", "2026-11-04T09:30:00Z")],
+    }),
+    // Only the author and a bot approved: not flagged.
+    pr("bob", {
+      additions: 400, deletions: 0,
+      reviews: [
+        review("bob", "APPROVED", "2026-11-02T09:05:00Z"),
+        review("renovate", "APPROVED", "2026-11-02T09:05:00Z", true),
+      ],
+    }),
+    // No approval: not flagged.
+    pr("bob", { additions: 400, deletions: 0 }),
+  ];
+
+  test("buildReport lists PRs whose first approval was a rubber stamp, with the thresholds used", () => {
+    const r = buildReport(prs(), opts);
+    expect(r.rubberStamp).toEqual({ minLines: 50, maxHours: 1 });
+    expect(r.rubberStamps.map((p) => [p.author, p.finalLines, p.changedFiles, p.hoursToFirstApproval]))
+      .toEqual([["bob", 500, 9, 0.5], ["dave", 200, 4, 0.5], ["alice", 51, 3, 1]]);
+  });
+
+  test("buildReport uses the thresholds it is given", () => {
+    const r = buildReport(prs(), { ...opts, rubberStamp: { minLines: 100, maxHours: 0.5 } });
+    expect(r.rubberStamps.map((p) => p.finalLines)).toEqual([500, 200]);
+  });
+
+  test("the HTML section lists flagged PRs as a prompt to look, without an approver column", () => {
+    const html = renderHtml(buildReport(prs(), opts));
+    const section = html.slice(html.indexOf('<section id="rubber-stamps">'), html.indexOf('<section id="stale">'));
+    expect(section).toContain("Possible rubber-stamp approvals");
+    expect(section).toContain("not as a verdict");
+    expect(section).toContain("Final PR size");
+    expect(section).toContain("Edge &lt;case&gt;");
+    expect(section).not.toMatch(/approver/i);
+    expect(section).not.toContain("carol");
+    expect(section).not.toContain("erin");
+    expect(html).toContain("Median 1st approval");
+  });
+
+  test("the HTML section says None when nothing is flagged", () => {
+    const html = renderHtml(buildReport([pr("alice")], opts));
+    const section = html.slice(html.indexOf('<section id="rubber-stamps">'), html.indexOf('<section id="stale">'));
+    expect(section).toContain("<p>None.</p>");
+  });
+});

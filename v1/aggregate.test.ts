@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { aggregate, type PR, repoHealth, type Review, sizeStats } from "./aggregate.ts";
+import {
+  aggregate, firstApproval, hoursToFirstApproval, isRubberStamp, type PR, repoHealth, type Review,
+  rubberStampPRs, sizeStats,
+} from "./aggregate.ts";
 
 // PRs in the shape searchPRs() builds and `--json` dumps under "prs".
 let nextNumber = 100;
@@ -264,10 +267,10 @@ describe("sizeStats", () => {
     ], false);
 
     expect(buckets).toEqual({
-      S: { prs: 1, hoursToFirstReview: [1], hoursToMerge: [2] },
-      M: { prs: 2, hoursToFirstReview: [3, 4], hoursToMerge: [24, 48] },
-      L: { prs: 1, hoursToFirstReview: [24], hoursToMerge: [72] },
-      XL: { prs: 1, hoursToFirstReview: [], hoursToMerge: [] },
+      S: { prs: 1, hoursToFirstReview: [1], hoursToFirstApproval: [1], hoursToMerge: [2] },
+      M: { prs: 2, hoursToFirstReview: [3, 4], hoursToFirstApproval: [3, 4], hoursToMerge: [24, 48] },
+      L: { prs: 1, hoursToFirstReview: [24], hoursToFirstApproval: [24], hoursToMerge: [72] },
+      XL: { prs: 1, hoursToFirstReview: [], hoursToFirstApproval: [], hoursToMerge: [] },
     });
   });
 
@@ -285,6 +288,24 @@ describe("sizeStats", () => {
     expect(buckets.S.hoursToFirstReview).toEqual([2]);
   });
 
+  test("buckets count approved PRs with their time to first approval", () => {
+    const { buckets } = sizeStats([
+      pr("alice", {
+        ...lines(30, 10),
+        reviews: [
+          review("bob", "COMMENTED", "2026-11-02T10:00:00Z"),
+          review("bob", "APPROVED", "2026-11-02T14:00:00Z"),
+        ],
+      }),
+      pr("alice", { ...lines(30, 10), reviews: [review("bob", "CHANGES_REQUESTED", "2026-11-02T10:00:00Z")] }),
+      pr("alice", { ...lines(30, 10) }),
+    ], false);
+
+    expect(buckets.S.prs).toBe(3);
+    expect(buckets.S.hoursToFirstReview).toEqual([1, 1]);
+    expect(buckets.S.hoursToFirstApproval).toEqual([5]);
+  });
+
   // Consumer: the "PR size by author" table.
   test("median lines changed per author, without bot PRs by default", () => {
     const { authors } = sizeStats([
@@ -300,6 +321,135 @@ describe("sizeStats", () => {
       alice: { prs: 3, medianLines: 120 },
       bob: { prs: 2, medianLines: 15 },
     });
+  });
+});
+
+// Consumers: the by-size table, the rubber-stamp list, and the follow-on approvals table (#29).
+describe("time to first approval", () => {
+  test("approved after ready for review: timed from ready for review", () => {
+    const p = pr("alice", {
+      createdAt: "2026-11-02T09:00:00Z",
+      readyForReviewAt: "2026-11-04T09:00:00Z",
+      reviews: [review("bob", "APPROVED", "2026-11-04T12:00:00Z")],
+    });
+    expect(hoursToFirstApproval(p, false)).toBe(3);
+  });
+
+  test("approved while still a draft: timed from creation", () => {
+    const p = pr("alice", {
+      createdAt: "2026-11-02T09:00:00Z",
+      readyForReviewAt: "2026-11-04T09:00:00Z",
+      reviews: [review("bob", "APPROVED", "2026-11-03T09:00:00Z")],
+    });
+    expect(hoursToFirstApproval(p, false)).toBe(24);
+  });
+
+  test("a change request or comment before the approval doesn't stop the clock", () => {
+    const p = pr("alice", {
+      reviews: [
+        review("carol", "APPROVED", "2026-11-02T15:00:00Z"),
+        review("bob", "CHANGES_REQUESTED", "2026-11-02T10:00:00Z"),
+        review("dave", "COMMENTED", "2026-11-02T11:00:00Z"),
+        review("bob", "APPROVED", "2026-11-02T13:00:00Z"),
+      ],
+    });
+    expect(firstApproval(p, false)?.author).toBe("bob");
+    expect(hoursToFirstApproval(p, false)).toBe(4);
+  });
+
+  test("approvals by the author or a bot are ignored; a bot counts with includeBots", () => {
+    const p = pr("alice", {
+      reviews: [
+        review("alice", "APPROVED", "2026-11-02T09:10:00Z"),
+        review("renovate", "APPROVED", "2026-11-02T09:20:00Z", true),
+        review("bob", "APPROVED", "2026-11-02T11:00:00Z"),
+      ],
+    });
+    expect(hoursToFirstApproval(p, false)).toBe(2);
+    expect(firstApproval(p, true)?.author).toBe("renovate");
+  });
+
+  test("a PR with no approval has none", () => {
+    const p = pr("alice", { reviews: [review("bob", "CHANGES_REQUESTED", "2026-11-02T10:00:00Z")] });
+    expect(firstApproval(p, false)).toBeNull();
+    expect(hoursToFirstApproval(p, false)).toBeNull();
+  });
+});
+
+describe("rubber-stamp approvals", () => {
+  // Opened ready at 09:00; approved by bob at `at`.
+  const approvedAt = (size: number, at: string, fields: Partial<PR> = {}) =>
+    pr("alice", { ...lines(size), reviews: [review("bob", "APPROVED", at)], ...fields });
+
+  test("more than 50 lines and within 1h: exactly 50 lines is not, exactly 1h is", () => {
+    const cases: [number, string, boolean][] = [
+      [51, "2026-11-02T10:00:00Z", true], // exactly 1h
+      [50, "2026-11-02T09:30:00Z", false], // exactly 50 lines
+      [51, "2026-11-02T10:00:01Z", false], // just over 1h
+      [5000, "2026-11-02T09:05:00Z", true],
+    ];
+    for (const [size, at, flagged] of cases) {
+      const p = approvedAt(size, at);
+      expect(isRubberStamp(p, firstApproval(p, false)!)).toBe(flagged);
+    }
+  });
+
+  test("thresholds can be changed", () => {
+    const p = approvedAt(120, "2026-11-02T10:30:00Z"); // 1.5h
+    expect(isRubberStamp(p, p.reviews[0])).toBe(false);
+    expect(isRubberStamp(p, p.reviews[0], { minLines: 50, maxHours: 2 })).toBe(true);
+    expect(isRubberStamp(p, p.reviews[0], { minLines: 120, maxHours: 2 })).toBe(false);
+  });
+
+  test("timed from ready for review, or from creation if approved as a draft", () => {
+    // Draft for two days, approved 30 min after ready for review: flagged.
+    const afterReady = approvedAt(300, "2026-11-04T09:30:00Z", { readyForReviewAt: "2026-11-04T09:00:00Z" });
+    // Approved while still a draft, 20 min after creation: flagged.
+    const asDraft = approvedAt(300, "2026-11-02T09:20:00Z", { readyForReviewAt: "2026-11-04T09:00:00Z" });
+    // Approved as a draft a day after creation: not flagged.
+    const lateDraft = approvedAt(300, "2026-11-03T09:00:00Z", { readyForReviewAt: "2026-11-04T09:00:00Z" });
+    // Same size, so the quicker approval comes first.
+    expect(rubberStampPRs([afterReady, asDraft, lateDraft], false).map((p) => [p.number, p.hoursToFirstApproval]))
+      .toEqual([[asDraft.number, 1 / 3], [afterReady.number, 0.5]]);
+  });
+
+  test("lists PRs whose first approval was a rubber stamp, largest first, with no approver", () => {
+    const small = approvedAt(40, "2026-11-02T09:10:00Z");
+    const big = pr("alice", {
+      ...lines(800, 200), changedFiles: 14, title: "Big change",
+      reviews: [
+        review("carol", "CHANGES_REQUESTED", "2026-11-02T09:05:00Z"),
+        review("bob", "APPROVED", "2026-11-02T09:30:00Z"),
+      ],
+    });
+    const medium = approvedAt(120, "2026-11-02T09:45:00Z");
+    // First approval was slow; a later quick-looking one doesn't matter.
+    const slow = pr("alice", {
+      ...lines(500),
+      reviews: [review("bob", "APPROVED", "2026-11-02T15:00:00Z"), review("carol", "APPROVED", "2026-11-02T16:00:00Z")],
+    });
+    // Only the author and a bot approved quickly.
+    const selfAndBot = pr("alice", {
+      ...lines(500),
+      reviews: [
+        review("alice", "APPROVED", "2026-11-02T09:05:00Z"),
+        review("renovate", "APPROVED", "2026-11-02T09:06:00Z", true),
+      ],
+    });
+    const unapproved = pr("alice", { ...lines(500) });
+
+    const flagged = rubberStampPRs([small, big, medium, slow, selfAndBot, unapproved], false);
+    expect(flagged).toEqual([
+      {
+        repo: "web", number: big.number, title: "Big change", url: big.url, author: "alice",
+        finalLines: 1000, changedFiles: 14, hoursToFirstApproval: 0.5,
+      },
+      {
+        repo: "web", number: medium.number, title: medium.title, url: medium.url, author: "alice",
+        finalLines: 120, changedFiles: 2, hoursToFirstApproval: 0.75,
+      },
+    ]);
+    expect(rubberStampPRs([selfAndBot], true).map((p) => p.number)).toEqual([selfAndBot.number]);
   });
 });
 
