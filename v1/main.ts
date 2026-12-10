@@ -552,7 +552,7 @@ if (import.meta.main) {
     );
     console.log(
       "Follow-on: given after someone else's approval that wasn't a possible rubber stamp. " +
-        "Approvals include rubber stamps. An approval after new commits still counts as a follow-on.",
+        "Rubber stamps are left out of this table. An approval after new commits still counts as a follow-on.",
     );
   } else {
     console.log("None.");

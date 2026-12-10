@@ -301,8 +301,8 @@ function approvals(r: Report) {
   return `<section id="approvals"><h2>Leading and follow-on approvals</h2>` +
     `<p class="muted">Each PR's approvals in the order they were given. A <em>leading</em> approval is the first ` +
     `one that wasn't a possible rubber stamp; a <em>follow-on</em> approval came after someone else's leading ` +
-    `approval. Only each person's first approval on a PR counts. Approvals include possible rubber stamps, ` +
-    `which are flagged per PR above and not counted here on their own. Which commit an approval was made on ` +
+    `approval. Only each person's first approval on a PR counts. Possible rubber stamps are left out ` +
+    `of this table: they are flagged per PR above, never per reviewer. Which commit an approval was made on ` +
     `isn't fetched, so an approval after new commits still counts as a follow-on.</p>` +
     (rows.length
       ? table(["Reviewer", ...(team ? ["Team"] : []), "Approvals", "Leading", "Follow-on", "Follow-on %"], rows,

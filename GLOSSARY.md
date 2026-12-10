@@ -37,5 +37,5 @@ The first approval on a pull request, in the order approvals were submitted, tha
 _Avoid_: First approval (the first one may be a rubber stamp)
 
 **Follow-on approval**:
-An approval, not a **Rubber-stamp approval**, given after someone else had already given a **Leading approval** on the same pull request. It is counted per reviewer, as a share of their approvals. Which commit an approval was made on isn't fetched, so an approval given after new commits still counts as a follow-on.
+An approval, not a **Rubber-stamp approval**, given after someone else had already given a **Leading approval** on the same pull request. It is counted per reviewer, as a share of their leading plus follow-on approvals; rubber stamps are never counted per reviewer. Which commit an approval was made on isn't fetched, so an approval given after new commits still counts as a follow-on.
 _Avoid_: Second approval, redundant approval

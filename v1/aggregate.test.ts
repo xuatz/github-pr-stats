@@ -544,7 +544,7 @@ describe("leading vs follow-on approvals", () => {
       .toEqual(["rubber-stamp", "leading"]);
   });
 
-  test("approverStats counts approvals per reviewer, with rubber stamps only in the total", () => {
+  test("approverStats counts leading and follow-on approvals per reviewer and leaves rubber stamps out", () => {
     const approvers = approverStats([
       approved([review("bob", "APPROVED", "2026-11-02T09:10:00Z"), review("carol", "APPROVED", "2026-11-02T12:00:00Z")]),
       approved([review("carol", "APPROVED", "2026-11-02T12:00:00Z"), review("bob", "APPROVED", "2026-11-02T13:00:00Z")]),
@@ -553,12 +553,12 @@ describe("leading vs follow-on approvals", () => {
       pr("renovate[bot]", { isBot: true, reviews: [review("bob", "APPROVED", "2026-11-02T12:00:00Z")] }),
     ], false);
     expect(approvers).toEqual({
-      bob: { approvals: 3, leading: 0, followOn: 2 },
+      bob: { approvals: 2, leading: 0, followOn: 2 },
       carol: { approvals: 2, leading: 2, followOn: 0 },
       dave: { approvals: 1, leading: 1, followOn: 0 },
     });
     expect(Object.keys(approvers.bob)).not.toContain("rubberStamps");
-    expect(followOnShare(approvers.bob)).toBe(2 / 3);
+    expect(followOnShare(approvers.bob)).toBe(1);
     expect(followOnShare(approvers.carol)).toBe(0);
   });
 });

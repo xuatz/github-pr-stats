@@ -256,8 +256,8 @@ describe("leading vs follow-on approvals in the report", () => {
     html.slice(html.indexOf('<section id="approvals">'), html.indexOf('<section id="stale">'));
 
   test("buildReport counts approvals per reviewer with the rubber-stamp thresholds it is given", () => {
+    // bob only gave a rubber stamp, so he gets no row at all: a row of zeros would attribute it to him.
     expect(buildReport(prs(), opts).approvers).toEqual({
-      bob: { approvals: 1, leading: 0, followOn: 0 },
       carol: { approvals: 1, leading: 1, followOn: 0 },
       "<i>dave</i>": { approvals: 1, leading: 0, followOn: 1 },
     });
@@ -282,7 +282,7 @@ describe("leading vs follow-on approvals in the report", () => {
 
   test("with --team the HTML section marks reviewers in-team or external", () => {
     const html = section(renderHtml(buildReport(prs(), {
-      ...opts, team: { slug: "web", inTeam: { bob: true, carol: false, "<i>dave</i>": false } },
+      ...opts, team: { slug: "web", inTeam: { bob: false, carol: true, "<i>dave</i>": false } },
     })));
     expect(html).toContain(">Team<");
     expect(html).toContain("in-team");

@@ -76,7 +76,7 @@ This table shows which reviewers mostly approve PRs that someone else had alread
 
 Only reviews in state approved count; dismissed approvals are ignored. If one person approves the same PR twice, only their first approval counts. Approvals by the PR author don't count, and bot approvals count only with `--include-bots`.
 
-The table has one row per reviewer: `approvals` (every approval, rubber stamps included), `leading`, `follow-on` and `follow-on %` (follow-on approvals as a share of all their approvals). Rubber stamps only add to the total: no output has a rubber-stamp count per reviewer. With `--team` the table gets the same `team` column (`in-team` or `external`) as the reviewer table. It is printed in the console, is a section in the `--html` report, and is `approvers` in `--json` (`{ login: { approvals, leading, followOn, followOnShare, inTeam? } }`).
+The table has one row per reviewer: `approvals` (leading plus follow-on), `leading`, `follow-on` and `follow-on %` (follow-on as a share of those approvals). Rubber stamps are left out of this table entirely, so no output attributes a rubber stamp to a person, not even by subtracting columns. A reviewer whose only approvals were rubber stamps has no row. With `--team` the table gets the same `team` column (`in-team` or `external`) as the reviewer table. It is printed in the console, is a section in the `--html` report, and is `approvers` in `--json` (`{ login: { approvals, leading, followOn, followOnShare, inTeam? } }`).
 
 Known limitation: which commit an approval was made on isn't fetched, so an approval given after new commits were pushed still counts as a follow-on, even though it looked at code the earlier approval didn't.
 

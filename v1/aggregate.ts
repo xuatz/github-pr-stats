@@ -223,15 +223,16 @@ export function classifyApprovals(
 }
 
 export type ApproverStats = {
-  /** Every counted approval, rubber stamps included: one per PR. */
+  /** Leading plus follow-on approvals: one per PR. Rubber stamps are left out. */
   approvals: number;
   leading: number;
   followOn: number;
 };
 
 /**
- * Leading and follow-on approvals per reviewer. Rubber stamps only add to
- * `approvals`: they are never counted per reviewer on their own.
+ * Leading and follow-on approvals per reviewer. Rubber stamps are skipped
+ * entirely, so nothing here (not even a difference of columns, or a row of
+ * zeros) attributes a rubber stamp to a person.
  */
 export function approverStats(
   prs: PR[],
@@ -241,16 +242,17 @@ export function approverStats(
   const approvers: Record<string, ApproverStats> = {};
   for (const pr of countedPRs(prs, includeBots)) {
     for (const { approval, kind } of classifyApprovals(pr, includeBots, t)) {
+      if (kind === "rubber-stamp") continue;
       const s = (approvers[approval.author!] ??= { approvals: 0, leading: 0, followOn: 0 });
       s.approvals++;
       if (kind === "leading") s.leading++;
-      else if (kind === "follow-on") s.followOn++;
+      else s.followOn++;
     }
   }
   return approvers;
 }
 
-/** Follow-on approvals as a share of all of a reviewer's approvals, rubber stamps included. */
+/** Follow-on approvals as a share of a reviewer's leading plus follow-on approvals. */
 export const followOnShare = (s: ApproverStats) => (s.approvals ? s.followOn / s.approvals : null);
 
 /** Approvers by approvals, most first, then by login. */
