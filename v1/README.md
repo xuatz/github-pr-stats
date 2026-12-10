@@ -12,6 +12,7 @@ bun run stats --org my-org --exclude-author bigbot --exclude-repo sandbox
 bun run stats --org my-org --team my-team --html report.html # also write an HTML report
 bun run stats --org org-a --org org-b --personal       # two orgs plus your own repos
 bun run stats --all-orgs                                # every org you belong to
+bun run stats --org my-org --user alice --html alice.html   # one person's PRs and reviews
 bun run stats --help
 ```
 
@@ -33,6 +34,23 @@ The script lists your orgs (`GET /user/orgs`, one request) only when the choice 
 When the scope covers more than one owner, repos are named `owner/name` everywhere: console tables, the HTML report and `--json` (`prs[].repo`, the keys of `repos`), so two orgs' repos with the same name aren't merged. With one owner they keep their short name. `--json` has `scope` (a readable label) and `owners` (`[{ kind: "org" | "user", login }]`).
 
 `--repo` and `--exclude-repo` take `owner/name`, whose owner must be in the scope. A bare name works when the scope has one owner, and is an error when it has several. `--team` needs a scope of exactly one org: several owners, or only your personal repos, is an error.
+
+### Personal report (`--user`)
+
+`--user <login>` prints a personal report for one person instead of the team report, in the console, in `--html` and in `--json`. The scope works as usual (see [Scope](#scope): `--org`, `--all-orgs`, `--personal`, `GITHUB_PR_STATS_ORG`, plus `--repo`, `--exclude-repo`, `--since`, `--until`, `--include-bots`). `--team`, `--author` and `--exclude-author` pick authors for the team report, so they can't be combined with `--user`: the script exits with an error and the help text. The login is matched case-insensitively.
+
+The header shows the login, the date range and the repository scope. The report has two sections, and a different date decides what is included in each:
+
+- **PRs created in range**: PRs the person authored whose **creation date** is between `--since` and `--until`, the same rule as the team report. Summary: PRs opened, merged so far (a merge after `--until` still counts) and median time to first review. Each row has repo#number (linked), title, final PR size, time to first review (blank if not reviewed) and state (merged, open or closed). A PR can carry the per-PR possible rubber-stamp flag, because that flag is about the PR.
+- **Reviews submitted in range**: the person's reviews whose **`submittedAt`** is between `--since` and `--until`, on anyone else's PR, including PRs created before the range. Reviews on their own PRs are not reviews (see `GLOSSARY.md`). Summary: distinct PRs reviewed, review counts by state (approved, changes requested, commented, plus dismissed if any; every review counts, not distinct PRs), median review turnaround, and leading and follow-on approvals (see [Leading vs follow-on approvals](#leading-vs-follow-on-approvals)). Each row has repo#number (linked), title, PR author, the person's review states on it, turnaround and what started the clock.
+
+Turnaround is measured from when the PR started waiting for review (ready for review, or creation for a PR opened ready or reviewed while still a draft: the same clock as time to first review) to the person's **first** review on that PR. Every review counts in the totals, but only the first on each PR gives a turnaround. If their first review on a PR was before `--since`, a later review in the range still counts in the totals, but the PR has no turnaround (it shows as "first review before range"), so the same turnaround isn't counted in two periods. Review requests aren't fetched (#11), so turnaround isn't measured from when the person was asked.
+
+The person's own approvals are never marked as rubber stamps anywhere in the report: rubber stamps are flagged per PR, never per person, and rubber-stamp approvals are simply left out of their leading and follow-on counts. Bot-authored PRs and bot reviews count only with `--include-bots`, as in the team report. When a section has no activity it says "No matching activity" instead of showing an empty table.
+
+It runs two searches over the scope: the person's PRs (`author:<login>` with `created:`, as usual), and the PRs they reviewed (`reviewed-by:<login> updated:>=<since>`). A PR's last update is never earlier than any review on it, so every review submitted since `--since` is on a PR updated since then. The `updated:` range runs from `--since` to the end of today (UTC) rather than `--until`, for the same reason, and it goes through the same range splitting and response cache as the `created:` search: GitHub treats `updated:` as a timestamp range just like `created:`, so a window with more than 1,000 hits is halved the same way. A PR updated while the run is going can move to a later window; PRs found twice are counted once.
+
+`--json` writes the report as built by `buildUserReport()` in `user-report.ts`: `{ login, org, since, until, scope, includeBots, generatedAt, rubberStamp, authored: { opened, merged, medianHoursToFirstReview, prs: [...] }, reviews: { prsReviewed, byState: { approved, changesRequested, commented, dismissed }, medianTurnaroundHours, leadingApprovals, followOnApprovals, prs: [...] } }`. `rubberStamp` holds the thresholds behind the authored PRs' flag.
 
 ### Response cache
 

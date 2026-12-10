@@ -1,6 +1,9 @@
-// Consumer: main.ts's searchRange(), which splits a `created:` search while it has >1000 hits.
+// Consumer: main.ts's searchRange(), which splits a `created:` (or, for --user, `updated:`)
+// search while it has >1000 hits.
 import { describe, expect, test } from "bun:test";
-import { createdQualifier, dayWindow, MIN_WINDOW_SECONDS, type SearchWindow, splitWindow } from "./search-range.ts";
+import {
+  createdQualifier, dayWindow, MIN_WINDOW_SECONDS, type SearchWindow, splitWindow, windowQualifier,
+} from "./search-range.ts";
 
 const seconds = (w: SearchWindow) => (Date.parse(w.to) - Date.parse(w.from)) / 1000 + 1;
 
@@ -76,5 +79,14 @@ describe("splitWindow", () => {
     expect(right.to).toBe(w.to);
     expect(Date.parse(right.from) - Date.parse(left.to)).toBe(1000);
     expect(seconds(left) + seconds(right)).toBe(seconds(w));
+  });
+});
+
+describe("windowQualifier", () => {
+  test("ranges over created: or updated: with the same timestamps and length, so splitting is shared", () => {
+    const [left] = splitWindow(dayWindow("2026-11-01", "2026-12-10"))!;
+    expect(windowQualifier("created", left)).toBe(createdQualifier(left));
+    expect(windowQualifier("updated", left)).toBe(`updated:${left.from}..${left.to}`);
+    expect(windowQualifier("updated", left).length).toBe(createdQualifier(left).length);
   });
 });

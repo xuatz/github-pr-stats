@@ -5,14 +5,17 @@ import {
   rubberStampPRs, type RubberStampThresholds, SIZE_BUCKETS, sizeStats, sortedApprovers,
 } from "./aggregate.ts";
 import { createResponseCache, defaultCacheDir } from "./cache.ts";
-import { renderHtml } from "./html.ts";
+import { renderHtml, renderUserHtml } from "./html.ts";
 import { buildReport } from "./report.ts";
 import {
   buildSearchBases, needsOrgList, type Owner, repoLabel, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
   showsOwner, teamOrg,
 } from "./scope.ts";
-import { createdQualifier, dayWindow, type SearchWindow, splitWindow } from "./search-range.ts";
+import {
+  createdQualifier, dayWindow, type SearchWindow, splitWindow, type WindowField, windowQualifier,
+} from "./search-range.ts";
 import { splitReviewers } from "./team.ts";
+import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
 
 /**
  * GitHub PR review stats: who opens PRs and who reviews them.
@@ -53,6 +56,11 @@ Options:
   --since <date>       PRs created on/after this date (default: 90 days ago)
   --until <date>       PRs created on/before this date (default: today)
   --include-bots       keep PRs/reviews by bots (excluded by default)
+  --user <login>       print a personal report for one person instead of the
+                       team report: their PRs created in the range, and their
+                       reviews submitted in the range (on PRs created any
+                       time). Can't be combined with --team, --author or
+                       --exclude-author
   --rubber-stamp-min-lines <n>
                        flag an approval as a rubber-stamp approval only on
                        PRs over n lines, final PR size (default ${DEFAULT_RUBBER_STAMP.minLines})
@@ -85,6 +93,7 @@ try {
       "exclude-author": { type: "string", multiple: true, default: [] },
       "exclude-repo": { type: "string", multiple: true, default: [] },
       "include-bots": { type: "boolean", default: false },
+      user: { type: "string" },
       "rubber-stamp-min-lines": { type: "string" },
       "rubber-stamp-max-hours": { type: "string" },
       "no-cache": { type: "boolean", default: false },
@@ -100,6 +109,20 @@ try {
 if (args.help) {
   console.log(HELP);
   process.exit(0);
+}
+
+// --user picks the people itself: authored by them, or reviewed by them.
+const userConflicts = [
+  args.team && "--team", args.author.length && "--author", args["exclude-author"].length && "--exclude-author",
+].filter(Boolean);
+if (args.user !== undefined && (userConflicts.length || !args.user.trim())) {
+  console.error(
+    args.user.trim()
+      ? `--user can't be combined with ${userConflicts.join(", ")}\n`
+      : "--user needs a login\n",
+  );
+  console.log(HELP);
+  process.exit(1);
 }
 
 /** A non-negative number flag, or its default when unset; exits on anything else. */
@@ -287,21 +310,21 @@ async function searchPRs(
 }
 
 /**
- * Search a `created:` window, splitting it in half while it has >1000 hits,
- * down to a 1-minute floor.
+ * Search a `created:` (or `updated:`) window, splitting it in half while it
+ * has >1000 hits, down to a 1-minute floor.
  * The first page doubles as the count check: it is reused when the window
  * isn't split, and only thrown away when it is.
  */
-async function searchRange(base: string, range: SearchWindow): Promise<PR[]> {
-  const q = `${base} ${createdQualifier(range)}`;
+async function searchRange(base: string, range: SearchWindow, field: WindowField = "created"): Promise<PR[]> {
+  const q = `${base} ${windowQualifier(field, range)}`;
   const first = await fetchSearchPage(q, null);
   lastRateLimit = first.rateLimit;
   const count = first.search.issueCount;
   if (count === 0) return [];
   const halves = count > 1000 ? splitWindow(range) : null;
   if (halves) {
-    const left = await searchRange(base, halves[0]);
-    const right = await searchRange(base, halves[1]);
+    const left = await searchRange(base, halves[0], field);
+    const right = await searchRange(base, halves[1], field);
     return [...left, ...right];
   }
   if (count > 1000) {
@@ -358,7 +381,7 @@ function repoRefs(flag: string, values: string[], owners: Owner[]) {
 
 // ---------- main ----------
 
-if (import.meta.main) {
+if (import.meta.main && !args.user) {
   const { data: me } = await octokit.rest.users.getAuthenticated();
   const owners = await chooseScope(me.login);
   const scope = scopeLabel(owners);
@@ -630,6 +653,11 @@ if (import.meta.main) {
     console.log(`\nWrote ${args.html}`);
   }
 
+  printRunSummary();
+}
+
+/** Cache hits and the last GraphQL rate limit seen, at the end of every run. */
+function printRunSummary() {
   const { hits, misses } = cache.stats;
   if (hits) {
     console.log(`\n${hits} of ${hits + misses} GitHub responses came from the cache (less than 1h old)`);
@@ -640,4 +668,126 @@ if (import.meta.main) {
       `\nGraphQL rate limit: ${rl.remaining} remaining (resets ${rl.resetAt})`,
     );
   }
+}
+
+// ---------- --user: personal report (issue #27) ----------
+
+/**
+ * Two searches over the same scope: the user's PRs (`author:`, split on
+ * `created:` like the team report) and the PRs they reviewed (`reviewed-by:`
+ * with `updated:>=<since>`). A PR's last update is never before a review on
+ * it, so every review submitted since `since` is on a PR updated since then.
+ * The `updated:` window runs to the end of today (UTC) rather than `--until`,
+ * for the same reason, and is split by searchRange() exactly like `created:`.
+ */
+async function runUserReport(o: {
+  login: string; repos: string[]; excludeRepos: string[]; includeBots: boolean; json?: string; html?: string;
+}) {
+  const { login } = o;
+  const { data: me } = await octokit.rest.users.getAuthenticated();
+  const owners = await chooseScope(me.login);
+  const org = scopeLabel(owners);
+  console.log(`Hello, ${me.login}. Scope: ${org}, personal report for ${login}, ${since}..${until}`);
+  const repoFilter = repoRefs("--repo", o.repos, owners);
+  const excludeRepoFilter = repoRefs("--exclude-repo", o.excludeRepos, owners);
+  const label = (r: { owner: string; name: string }) => (showsOwner(owners) ? `${r.owner}/${r.name}` : r.name);
+
+  const scope = { owners, repos: repoFilter, excludeAuthors: [], excludeRepos: excludeRepoFilter };
+  const authoredBases = buildSearchBases({ ...scope, authors: [login] });
+  const reviewedBases = buildSearchBases({ ...scope, authors: [] }).queries.map((q) => `${q} reviewed-by:${login}`);
+  for (const note of authoredBases.notes) console.log(note);
+  if (authoredBases.queries.length === 0) {
+    console.error("Nothing to search: every --repo is excluded.");
+    process.exit(1);
+  }
+  const createdRange = dayWindow(since, until);
+  const updatedRange = dayWindow(since, until > today ? until : today);
+  for (const base of [...authoredBases.queries, ...reviewedBases]) {
+    const len = base.length + 1 + createdQualifier(createdRange).length;
+    if (len > MAX_QUERY_LENGTH) {
+      console.warn(`  ! query is ${len} chars, over GitHub's ${MAX_QUERY_LENGTH}-char search limit: ${base}`);
+    }
+  }
+
+  const started = Date.now();
+  const byId = new Map<string, PR>();
+  for (const base of authoredBases.queries) {
+    for (const pr of await searchRange(base, createdRange)) byId.set(pr.id, pr);
+  }
+  for (const base of reviewedBases) {
+    for (const pr of await searchRange(base, updatedRange, "updated")) byId.set(pr.id, pr);
+  }
+  const prs = [...byId.values()];
+  console.log(`\nFetched ${prs.length} PRs in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+
+  const report = buildUserReport(prs, {
+    login, org, since, until,
+    scope: describeScope({ org, repos: repoFilter.map(label), excludeRepos: excludeRepoFilter.map(label) }),
+    includeBots: o.includeBots,
+    now: new Date(),
+    rubberStamp,
+  });
+  printUserReport(report);
+
+  if (o.json) {
+    await Bun.write(o.json, JSON.stringify(report, null, 2));
+    console.log(`\nWrote ${o.json}`);
+  }
+  if (o.html) {
+    await Bun.write(o.html, renderUserHtml(report));
+    console.log(`\nWrote ${o.html}`);
+  }
+  printRunSummary();
+}
+
+function printUserReport(r: UserReport) {
+  console.log(`\n=== Personal report: ${r.login}, ${r.since}..${r.until}, ${r.scope} ===`);
+
+  const a = r.authored;
+  console.log("\n=== PRs created in range ===");
+  if (a.prs.length) {
+    console.log(`Opened ${a.opened}, merged ${a.merged} so far, median 1st review ${fmtH(a.medianHoursToFirstReview)}`);
+    console.table(a.prs.map((p) => ({
+      PR: `${p.repo}#${p.number}`,
+      title: p.title,
+      "final lines": p.finalLines,
+      "1st review": p.hoursToFirstReview === null ? "" : fmtH(p.hoursToFirstReview),
+      state: p.state,
+      ...(p.possibleRubberStamp && { flag: "possible rubber stamp" }),
+      url: p.url,
+    })));
+  } else {
+    console.log("No matching activity.");
+  }
+
+  const v = r.reviews;
+  console.log("\n=== Reviews submitted in range ===");
+  if (v.prs.length) {
+    const s = v.byState;
+    console.log(
+      `PRs reviewed ${v.prsReviewed}: ${s.approved} approved, ${s.changesRequested} changes requested, ` +
+        `${s.commented} commented${s.dismissed ? `, ${s.dismissed} dismissed` : ""}. ` +
+        `Median turnaround ${fmtH(v.medianTurnaroundHours)}. ` +
+        `Approvals: ${v.leadingApprovals} leading, ${v.followOnApprovals} follow-on.`,
+    );
+    console.table(v.prs.map((p) => ({
+      PR: `${p.repo}#${p.number}`,
+      title: p.title,
+      author: p.author,
+      reviews: p.states.map((x) => STATE_LABEL[x]).join(", "),
+      turnaround: p.turnaroundHours === null ? "first review before range" : fmtH(p.turnaroundHours),
+      "clock from": p.startEvent ?? "",
+      url: p.url,
+    })));
+    console.log(TURNAROUND_NOTE);
+  } else {
+    console.log("No matching activity.");
+  }
+}
+
+if (import.meta.main && args.user) {
+  await runUserReport({
+    login: args.user, repos: args.repo, excludeRepos: args["exclude-repo"],
+    includeBots: args["include-bots"], json: args.json, html: args.html,
+  });
 }

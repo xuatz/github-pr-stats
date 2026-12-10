@@ -5,6 +5,7 @@
 
 import { followOnShare, median, SIZE_BUCKETS, sortedApprovers } from "./aggregate.ts";
 import { type Report, STALE_OPEN_DAYS } from "./report.ts";
+import { STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
 
 export const esc = (s: unknown) =>
   String(s).replace(/[&<>"']/g, (c) =>
@@ -386,6 +387,83 @@ ${repos(r)}
 ${rubberStamps(r)}
 ${approvals(r)}
 ${stale(r)}
+</main></body></html>
+`;
+}
+
+// ---------- personal report (issue #27) ----------
+
+const tiles = (items: [string, string, string][]) =>
+  `<dl class="tiles">${
+    items.map(([k, v, sub]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd><dd class="muted">${esc(sub)}</dd></div>`).join("")
+  }</dl>`;
+
+const prLink = (p: { url: string; repo: string; number: number }) =>
+  `<a href="${esc(p.url)}">${esc(p.repo)}#${p.number}</a>`;
+
+function userAuthored(r: UserReport) {
+  const a = r.authored;
+  const flagged = a.prs.some((p) => p.possibleRubberStamp);
+  const body = a.prs.length
+    ? tiles([
+      ["PRs opened", String(a.opened), `${a.merged} merged so far`],
+      ["Median time to first review", fmtH(a.medianHoursToFirstReview), "from ready for review"],
+    ]) +
+      table(["PR", "Title", "Final PR size (lines)", "Time to first review", "State"],
+        a.prs.map((p) => [
+          prLink(p),
+          esc(p.title) + (p.possibleRubberStamp ? ` <span class="muted">(possible rubber-stamp approval)</span>` : ""),
+          String(p.finalLines), p.hoursToFirstReview === null ? "" : fmtH(p.hoursToFirstReview), p.state,
+        ]), [2, 3]) +
+      (flagged
+        ? `<p class="muted">A possible rubber-stamp approval flags the PR: its first approval came within ` +
+          `${esc(r.rubberStamp.maxHours)}h on a final PR size over ${esc(r.rubberStamp.minLines)} lines. ` +
+          `Elapsed time only, not a verdict.</p>`
+        : "")
+    : `<p>No matching activity.</p>`;
+  return `<section id="authored"><h2>PRs created in range</h2>` +
+    `<p class="muted">PRs ${esc(r.login)} opened from ${esc(r.since)} to ${esc(r.until)}. Merged counts merges up to now.</p>` +
+    body + `</section>`;
+}
+
+function userReviews(r: UserReport) {
+  const v = r.reviews;
+  const s = v.byState;
+  const states = `${s.approved} approved, ${s.changesRequested} changes requested, ${s.commented} commented` +
+    (s.dismissed ? `, ${s.dismissed} dismissed` : "");
+  const body = v.prs.length
+    ? tiles([
+      ["PRs reviewed", String(v.prsReviewed), states],
+      ["Median review turnaround", fmtH(v.medianTurnaroundHours), "to their first review on each PR"],
+      ["Leading approvals", String(v.leadingApprovals), `${v.followOnApprovals} follow-on`],
+    ]) +
+      table(["PR", "Title", "Author", "Their reviews", "Turnaround", "Clock started at"],
+        v.prs.map((p) => [
+          prLink(p), esc(p.title), esc(p.author), esc(p.states.map((x) => STATE_LABEL[x]).join(", ")),
+          p.turnaroundHours === null ? `<span class="muted">first review before range</span>` : fmtH(p.turnaroundHours),
+          p.startEvent ?? "–",
+        ]), [4]) +
+      `<p class="muted">${esc(TURNAROUND_NOTE)} Every review counts in the totals; only the first on each PR gives a turnaround.</p>`
+    : `<p>No matching activity.</p>`;
+  return `<section id="reviews"><h2>Reviews submitted in range</h2>` +
+    `<p class="muted">Reviews ${esc(r.login)} submitted from ${esc(r.since)} to ${esc(r.until)} on other people's PRs, ` +
+    `including PRs created before the range.</p>` +
+    body + `</section>`;
+}
+
+/** The `--user` personal report as one self-contained page, in the same style as `renderHtml`. */
+export function renderUserHtml(r: UserReport): string {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PR report for ${esc(r.login)}, ${esc(r.since)} to ${esc(r.until)}</title>
+<style>${CSS}</style></head>
+<body><main>
+<header><h1>PR report for ${esc(r.login)}</h1>
+<p class="muted">${esc(r.since)} to ${esc(r.until)}, ${esc(r.scope)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.generatedAt.slice(0, 16).replace("T", " "))} UTC.
+A <em>review</em> is a review formally submitted by someone other than the PR's author.</p>
+<nav><a href="#authored">PRs created in range</a><a href="#reviews">Reviews submitted in range</a></nav></header>
+${userAuthored(r)}
+${userReviews(r)}
 </main></body></html>
 `;
 }

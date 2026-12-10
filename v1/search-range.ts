@@ -2,7 +2,7 @@
 // Pure: no I/O, so tests can import it without running main.ts.
 
 /**
- * A `created:` range for GitHub search, as UTC ISO timestamps to the second
+ * A `created:` (or `updated:`) range for GitHub search, as UTC ISO timestamps to the second
  * (`2026-10-01T00:00:00Z`). Search ranges include both ends.
  */
 export type SearchWindow = { from: string; to: string };
@@ -20,6 +20,17 @@ export const dayWindow = (since: string, until: string): SearchWindow => ({
 
 /** The `created:` qualifier for a window. */
 export const createdQualifier = (w: SearchWindow) => `created:${w.from}..${w.to}`;
+
+/**
+ * Which PR timestamp a search window ranges over. `updated` serves the
+ * `--user` reviewed-by search (`updated:>=<since>`, bounded at the end of
+ * today so it can be split). Splitting works the same for both: GitHub treats
+ * either as a plain timestamp range.
+ */
+export type WindowField = "created" | "updated";
+
+/** The `created:` or `updated:` qualifier for a window; both are the same length. */
+export const windowQualifier = (field: WindowField, w: SearchWindow) => `${field}:${w.from}..${w.to}`;
 
 /**
  * Split a window into two halves on a whole minute, or `null` if it is already
