@@ -15,7 +15,7 @@ bun run stats --help
 
 `--exclude-author <login>` and `--exclude-repo <name>` (both repeatable) leave out PRs by that author or in that repo, for example one prolific author or a repo that doesn't use reviews, so they don't dominate the totals and medians. On an org-wide search they become `-author:` / `-repo:` search qualifiers, so the excluded PRs are never fetched. With `--team` or `--author` an excluded login is dropped from the author list instead, and with `--repo` an excluded repo is dropped from the repo list. GitHub caps a search query at 256 characters, and over that limit it can return no results without an error, so the script warns when a query is too long. That happens after roughly 7 exclusions of long names.
 
-It prints these tables: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, possible rubber-stamp approvals, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the rubber-stamp list (`rubberStamps`) and repo health (`repos`).
+It prints these tables: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, possible rubber-stamp approvals, leading vs follow-on approvals per reviewer, and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the rubber-stamp list (`rubberStamps`), leading vs follow-on approvals (`approvers`) and repo health (`repos`).
 
 ### HTML report
 
@@ -28,6 +28,7 @@ It prints these tables: PR authors, unreviewed PRs by what happened instead (com
 - Author × reviewer: a heatmap of the top 15 authors and reviewers, and the busiest pairs with whether they review each other.
 - Repos: the repo review health table below, plus review, approval and merge time by final PR size.
 - Possible rubber-stamp approvals: the flagged PR list described under [Rubber-stamp approvals](#rubber-stamp-approvals).
+- Leading and follow-on approvals: the per-reviewer table described under [Leading vs follow-on approvals](#leading-vs-follow-on-approvals).
 - Open PRs older than three weeks, measured to the end of `--until` or to now, whichever is earlier. A PR's state is its state now, so with a past `--until` a PR merged since then is not listed.
 
 ### PR size
@@ -53,6 +54,20 @@ A PR is listed as a possible rubber-stamp approval when its first approval came 
 - `--rubber-stamp-max-hours <h>`: the first approval must come within `h` hours (default 1; fractions such as `0.5` work).
 
 Each listed PR shows repo#number, title, author, final PR size, files changed and time to first approval. The flag is per PR: the list has no approver, and nothing counts rubber-stamp approvals per reviewer. It measures elapsed time only, so treat it as a prompt to look at the PR and its review context, not as a verdict. The list is printed in the console, is a section in the `--html` report, and is `rubberStamps` in `--json` (`{ thresholds: { minLines, maxHours }, prs: [...] }`).
+
+### Leading vs follow-on approvals
+
+This table shows which reviewers mostly approve PRs that someone else had already approved properly. Each PR's approvals are taken in the order they were submitted, and each one lands in exactly one group:
+
+1. Rubber stamp: it meets the [rubber-stamp](#rubber-stamp-approvals) thresholds, wherever it falls in the order. The thresholds are the same `--rubber-stamp-min-lines` and `--rubber-stamp-max-hours` as the flagged PR list.
+2. Follow-on: not a rubber stamp, and someone else had already given an approval on this PR that wasn't a rubber stamp.
+3. Leading: anything else. That's the first real approval, including one that comes after only rubber stamps.
+
+Only reviews in state approved count; dismissed approvals are ignored. If one person approves the same PR twice, only their first approval counts. Approvals by the PR author don't count, and bot approvals count only with `--include-bots`.
+
+The table has one row per reviewer: `approvals` (every approval, rubber stamps included), `leading`, `follow-on` and `follow-on %` (follow-on approvals as a share of all their approvals). Rubber stamps only add to the total: no output has a rubber-stamp count per reviewer. With `--team` the table gets the same `team` column (`in-team` or `external`) as the reviewer table. It is printed in the console, is a section in the `--html` report, and is `approvers` in `--json` (`{ login: { approvals, leading, followOn, followOnShare, inTeam? } }`).
+
+Known limitation: which commit an approval was made on isn't fetched, so an approval given after new commits were pushed still counts as a follow-on, even though it looked at code the earlier approval didn't.
 
 ### Repo review health
 

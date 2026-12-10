@@ -4,8 +4,8 @@
 // the shared rule in aggregate.ts (`isReview`, `countedPRs`), never re-derived.
 
 import {
-  aggregate, countedPRs, DEFAULT_RUBBER_STAMP, hoursToFirstReview, isReview, median, type PR, repoHealth,
-  type ReviewerStats, rubberStampPRs, type RubberStampThresholds, sizeStats,
+  aggregate, approverStats, countedPRs, DEFAULT_RUBBER_STAMP, hoursToFirstReview, isReview, median, type PR,
+  repoHealth, type ReviewerStats, rubberStampPRs, type RubberStampThresholds, sizeStats,
 } from "./aggregate.ts";
 
 const DAY_MS = 86400_000;
@@ -221,6 +221,8 @@ export function buildReport(prs: PR[], opts: ReportOptions) {
     stale,
     rubberStamp,
     rubberStamps: rubberStampPRs(prs, includeBots, rubberStamp),
+    /** Leading vs follow-on approvals per reviewer, with the same rubber-stamp thresholds. */
+    approvers: approverStats(prs, includeBots, rubberStamp),
   };
 }
 

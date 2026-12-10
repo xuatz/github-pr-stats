@@ -1,8 +1,8 @@
 import { parseArgs } from "node:util";
 import { Octokit } from "octokit";
 import {
-  aggregate, DEFAULT_RUBBER_STAMP, median, type PR, repoHealth, type Review, rubberStampPRs,
-  type RubberStampThresholds, SIZE_BUCKETS, sizeStats,
+  aggregate, approverStats, DEFAULT_RUBBER_STAMP, followOnShare, median, type PR, repoHealth, type Review,
+  rubberStampPRs, type RubberStampThresholds, SIZE_BUCKETS, sizeStats, sortedApprovers,
 } from "./aggregate.ts";
 import { renderHtml } from "./html.ts";
 import { buildReport } from "./report.ts";
@@ -35,7 +35,7 @@ const HELP = `Options:
   --until <date>       PRs created on/before this date (default: today)
   --include-bots       keep PRs/reviews by bots (excluded by default)
   --rubber-stamp-min-lines <n>
-                       flag a first approval as a rubber-stamp approval only on
+                       flag an approval as a rubber-stamp approval only on
                        PRs over n lines, final PR size (default ${DEFAULT_RUBBER_STAMP.minLines})
   --rubber-stamp-max-hours <h>
                        ...and only if it came within h hours of the PR being
@@ -525,6 +525,30 @@ if (import.meta.main) {
     "Elapsed time only: a prompt to look at the PR and its review context, not a verdict on the review.",
   );
 
+  const approvers = approverStats(prs, args["include-bots"], rubberStamp);
+  console.log("\n=== Leading vs follow-on approvals ===");
+  if (Object.keys(approvers).length) {
+    console.table(
+      sortedApprovers(approvers).map(([login, s]) => {
+        const share = followOnShare(s);
+        return {
+          reviewer: login,
+          ...(team && { team: team.inTeam[login] ? "in-team" : "external" }),
+          approvals: s.approvals,
+          leading: s.leading,
+          "follow-on": s.followOn,
+          "follow-on %": share === null ? "-" : `${Math.round(share * 100)}%`,
+        };
+      }),
+    );
+    console.log(
+      "Follow-on: given after someone else's approval that wasn't a possible rubber stamp. " +
+        "Approvals include rubber stamps. An approval after new commits still counts as a follow-on.",
+    );
+  } else {
+    console.log("None.");
+  }
+
   const repos = repoHealth(prs, args["include-bots"]);
   console.log("\n=== Repo review health ===");
   console.table(
@@ -564,6 +588,13 @@ if (import.meta.main) {
           pairs,
           sizes,
           rubberStamps: { thresholds: rubberStamp, prs: rubberStamps },
+          approvers: Object.fromEntries(
+            sortedApprovers(approvers).map(([k, v]) => [k, {
+              ...v,
+              ...(team && { inTeam: team.inTeam[k] }),
+              followOnShare: followOnShare(v),
+            }]),
+          ),
           repos,
           prs,
         },

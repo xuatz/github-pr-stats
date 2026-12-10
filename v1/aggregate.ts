@@ -183,6 +183,80 @@ export function rubberStampPRs(
     .sort((x, y) => y.finalLines - x.finalLines || x.hoursToFirstApproval - y.hoursToFirstApproval);
 }
 
+// ---------- leading vs follow-on approvals (issue #29) ----------
+
+export type ApprovalKind = "rubber-stamp" | "leading" | "follow-on";
+
+/**
+ * Each counted approval on a PR in `submittedAt` order, sorted into exactly
+ * one group: a **Rubber-stamp approval** (checked wherever it falls in the
+ * order); a **Follow-on approval** (someone else already gave an approval that
+ * wasn't a rubber stamp); otherwise a **Leading approval**, including one that
+ * comes after only rubber stamps. Only APPROVED reviews count (a dismissed
+ * approval is DISMISSED, so it never does), only each person's first approval,
+ * and the author and bots are left out as for any **Review**. Which commit an
+ * approval was made on isn't fetched, so one after new commits is still a
+ * follow-on.
+ */
+export function classifyApprovals(
+  pr: PR,
+  includeBots: boolean,
+  t: RubberStampThresholds = DEFAULT_RUBBER_STAMP,
+): { approval: Review; kind: ApprovalKind }[] {
+  // login -> their first approval; a Map keeps submittedAt order.
+  const firstByPerson = new Map<string, Review>();
+  for (
+    const r of pr.reviews
+      .filter((r) => r.state === "APPROVED" && isReview(pr, r, includeBots))
+      .sort((x, y) => (x.submittedAt! < y.submittedAt! ? -1 : x.submittedAt! > y.submittedAt! ? 1 : 0))
+  ) {
+    if (!firstByPerson.has(r.author!)) firstByPerson.set(r.author!, r);
+  }
+  let realApprovalSeen = false;
+  return [...firstByPerson.values()]
+    .map((approval) => {
+      if (isRubberStamp(pr, approval, t)) return { approval, kind: "rubber-stamp" as const };
+      const kind = realApprovalSeen ? "follow-on" as const : "leading" as const;
+      realApprovalSeen = true;
+      return { approval, kind };
+    });
+}
+
+export type ApproverStats = {
+  /** Every counted approval, rubber stamps included: one per PR. */
+  approvals: number;
+  leading: number;
+  followOn: number;
+};
+
+/**
+ * Leading and follow-on approvals per reviewer. Rubber stamps only add to
+ * `approvals`: they are never counted per reviewer on their own.
+ */
+export function approverStats(
+  prs: PR[],
+  includeBots: boolean,
+  t: RubberStampThresholds = DEFAULT_RUBBER_STAMP,
+): Record<string, ApproverStats> {
+  const approvers: Record<string, ApproverStats> = {};
+  for (const pr of countedPRs(prs, includeBots)) {
+    for (const { approval, kind } of classifyApprovals(pr, includeBots, t)) {
+      const s = (approvers[approval.author!] ??= { approvals: 0, leading: 0, followOn: 0 });
+      s.approvals++;
+      if (kind === "leading") s.leading++;
+      else if (kind === "follow-on") s.followOn++;
+    }
+  }
+  return approvers;
+}
+
+/** Follow-on approvals as a share of all of a reviewer's approvals, rubber stamps included. */
+export const followOnShare = (s: ApproverStats) => (s.approvals ? s.followOn / s.approvals : null);
+
+/** Approvers by approvals, most first, then by login. */
+export const sortedApprovers = (approvers: Record<string, ApproverStats>) =>
+  Object.entries(approvers).sort(([a, x], [b, y]) => y.approvals - x.approvals || a.localeCompare(b));
+
 function unreviewedBucket(pr: PR, includeBots: boolean): keyof UnreviewedSplit {
   const commentedByOther = pr.comments.some(
     (c) => c.author && c.author !== pr.author && (includeBots || !c.isBot),

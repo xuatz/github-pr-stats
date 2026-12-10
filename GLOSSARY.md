@@ -31,3 +31,11 @@ _Avoid_: Approval time measured from creation (for draft PRs), time to first rev
 **Rubber-stamp approval**:
 An approval given soon after a large pull request started waiting for review: by default, on a PR of more than 50 lines (final PR size: additions + deletions as the PR stands now) within 1 hour. It measures elapsed time only, so it is a prompt to look at the PR and its review context, not a verdict on the review. It is flagged per PR, never counted per reviewer.
 _Avoid_: Bad review, lazy approval
+
+**Leading approval**:
+The first approval on a pull request, in the order approvals were submitted, that is not a **Rubber-stamp approval**, including one that comes after only rubber stamps. The same approvals count as for **Time to first approval** (not the author's; bots only with `--include-bots`), only each person's first approval on the PR counts, and dismissed approvals never count.
+_Avoid_: First approval (the first one may be a rubber stamp)
+
+**Follow-on approval**:
+An approval, not a **Rubber-stamp approval**, given after someone else had already given a **Leading approval** on the same pull request. It is counted per reviewer, as a share of their approvals. Which commit an approval was made on isn't fetched, so an approval given after new commits still counts as a follow-on.
+_Avoid_: Second approval, redundant approval

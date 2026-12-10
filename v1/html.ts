@@ -3,7 +3,7 @@
 // or external data, charts as inline SVG. Every user-controlled string
 // (logins, titles, repo names, org/team) goes through esc().
 
-import { median, SIZE_BUCKETS } from "./aggregate.ts";
+import { followOnShare, median, SIZE_BUCKETS, sortedApprovers } from "./aggregate.ts";
 import { type Report, STALE_OPEN_DAYS } from "./report.ts";
 
 export const esc = (s: unknown) =>
@@ -291,6 +291,26 @@ function rubberStamps(r: Report) {
     `</section>`;
 }
 
+function approvals(r: Report) {
+  const team = r.team;
+  const rows = sortedApprovers(r.approvers).map(([login, s]) => [
+    esc(login),
+    ...(team ? [team.inTeam[login] ? "in-team" : "external"] : []),
+    String(s.approvals), String(s.leading), String(s.followOn), pct(followOnShare(s)),
+  ]);
+  return `<section id="approvals"><h2>Leading and follow-on approvals</h2>` +
+    `<p class="muted">Each PR's approvals in the order they were given. A <em>leading</em> approval is the first ` +
+    `one that wasn't a possible rubber stamp; a <em>follow-on</em> approval came after someone else's leading ` +
+    `approval. Only each person's first approval on a PR counts. Approvals include possible rubber stamps, ` +
+    `which are flagged per PR above and not counted here on their own. Which commit an approval was made on ` +
+    `isn't fetched, so an approval after new commits still counts as a follow-on.</p>` +
+    (rows.length
+      ? table(["Reviewer", ...(team ? ["Team"] : []), "Approvals", "Leading", "Follow-on", "Follow-on %"], rows,
+        team ? [2, 3, 4, 5] : [1, 2, 3, 4])
+      : `<p>None.</p>`) +
+    `</section>`;
+}
+
 function stale(r: Report) {
   const rows = r.stale.map((p) => [
     `<a href="${esc(p.url)}">${esc(p.repo)}#${p.number}</a>`,
@@ -346,7 +366,7 @@ export function renderHtml(r: Report): string {
   const sections: [string, string][] = [
     ["headline", "Headline"], ["trends", "Weekly trends"], ["timing", "Review timing"], ["load", "Review load"],
     ["pairings", "Author × reviewer"], ["repos", "Repos"], ["rubber-stamps", "Rubber-stamp approvals"],
-    ["stale", "Stale open PRs"],
+    ["approvals", "Follow-on approvals"], ["stale", "Stale open PRs"],
   ];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -364,6 +384,7 @@ ${load(r)}
 ${pairings(r)}
 ${repos(r)}
 ${rubberStamps(r)}
+${approvals(r)}
 ${stale(r)}
 </main></body></html>
 `;

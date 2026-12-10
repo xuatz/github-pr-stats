@@ -218,7 +218,7 @@ describe("rubber-stamp approvals in the report", () => {
 
   test("the HTML section lists flagged PRs as a prompt to look, without an approver column", () => {
     const html = renderHtml(buildReport(prs(), opts));
-    const section = html.slice(html.indexOf('<section id="rubber-stamps">'), html.indexOf('<section id="stale">'));
+    const section = html.slice(html.indexOf('<section id="rubber-stamps">'), html.indexOf('<section id="approvals">'));
     expect(section).toContain("Possible rubber-stamp approvals");
     expect(section).toContain("not as a verdict");
     expect(section).toContain("Final PR size");
@@ -231,7 +231,65 @@ describe("rubber-stamp approvals in the report", () => {
 
   test("the HTML section says None when nothing is flagged", () => {
     const html = renderHtml(buildReport([pr("alice")], opts));
-    const section = html.slice(html.indexOf('<section id="rubber-stamps">'), html.indexOf('<section id="stale">'));
+    const section = html.slice(html.indexOf('<section id="rubber-stamps">'), html.indexOf('<section id="approvals">'));
     expect(section).toContain("<p>None.</p>");
+  });
+});
+
+describe("leading vs follow-on approvals in the report", () => {
+  const opts = {
+    org: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
+    now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
+  };
+  // 200 lines: bob's approval 10 min after creation is a rubber stamp; carol leads; dave follows.
+  const prs = () => [
+    pr("alice", {
+      additions: 200, deletions: 0,
+      reviews: [
+        review("bob", "APPROVED", "2026-11-02T09:10:00Z"),
+        review("carol", "APPROVED", "2026-11-02T12:00:00Z"),
+        review("<i>dave</i>", "APPROVED", "2026-11-02T13:00:00Z"),
+      ],
+    }),
+  ];
+  const section = (html: string) =>
+    html.slice(html.indexOf('<section id="approvals">'), html.indexOf('<section id="stale">'));
+
+  test("buildReport counts approvals per reviewer with the rubber-stamp thresholds it is given", () => {
+    expect(buildReport(prs(), opts).approvers).toEqual({
+      bob: { approvals: 1, leading: 0, followOn: 0 },
+      carol: { approvals: 1, leading: 1, followOn: 0 },
+      "<i>dave</i>": { approvals: 1, leading: 0, followOn: 1 },
+    });
+    // With maxHours 0.1 (6 min) bob's approval is no longer a rubber stamp, so he leads.
+    expect(buildReport(prs(), { ...opts, rubberStamp: { minLines: 50, maxHours: 0.1 } }).approvers).toEqual({
+      bob: { approvals: 1, leading: 1, followOn: 0 },
+      carol: { approvals: 1, leading: 0, followOn: 1 },
+      "<i>dave</i>": { approvals: 1, leading: 0, followOn: 1 },
+    });
+  });
+
+  test("the HTML section has a row per reviewer and no rubber-stamp column", () => {
+    const html = section(renderHtml(buildReport(prs(), opts)));
+    expect(html).toContain("Leading and follow-on approvals");
+    expect(html).toContain("&lt;i&gt;dave&lt;/i&gt;");
+    expect(html).not.toContain("<i>dave</i>");
+    expect(html).toContain("<th scope=\"col\" class=\"num\">Follow-on %</th>");
+    expect(html).not.toMatch(/<th[^>]*>[^<]*rubber/i);
+    expect(html).toContain("isn't fetched");
+    expect(html).not.toContain(">Team<");
+  });
+
+  test("with --team the HTML section marks reviewers in-team or external", () => {
+    const html = section(renderHtml(buildReport(prs(), {
+      ...opts, team: { slug: "web", inTeam: { bob: true, carol: false, "<i>dave</i>": false } },
+    })));
+    expect(html).toContain(">Team<");
+    expect(html).toContain("in-team");
+    expect(html).toContain("external");
+  });
+
+  test("the HTML section says None when nothing was approved", () => {
+    expect(section(renderHtml(buildReport([pr("alice")], opts)))).toContain("<p>None.</p>");
   });
 });

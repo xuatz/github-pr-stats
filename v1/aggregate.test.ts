@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  aggregate, firstApproval, hoursToFirstApproval, isRubberStamp, type PR, repoHealth, type Review,
-  rubberStampPRs, sizeStats,
+  aggregate, approverStats, classifyApprovals, firstApproval, followOnShare, hoursToFirstApproval, isRubberStamp,
+  type PR, repoHealth, type Review, rubberStampPRs, sizeStats,
 } from "./aggregate.ts";
 
 // PRs in the shape searchPRs() builds and `--json` dumps under "prs".
@@ -450,6 +450,116 @@ describe("rubber-stamp approvals", () => {
       },
     ]);
     expect(rubberStampPRs([selfAndBot], true).map((p) => p.number)).toEqual([selfAndBot.number]);
+  });
+});
+
+describe("leading vs follow-on approvals", () => {
+  // Opened ready at 09:00 with 200 lines: an approval within 1h is a rubber stamp.
+  const approved = (reviews: Review[], fields: Partial<PR> = {}) =>
+    pr("alice", { additions: 200, deletions: 0, reviews, ...fields });
+  const kinds = (p: PR, includeBots = false) =>
+    classifyApprovals(p, includeBots).map(({ approval, kind }) => [approval.author, kind]);
+
+  test("a single approval is leading", () => {
+    expect(kinds(approved([review("bob", "APPROVED", "2026-11-02T12:00:00Z")])))
+      .toEqual([["bob", "leading"]]);
+  });
+
+  test("two approvals are leading then follow-on, in submittedAt order", () => {
+    // Listed out of order: sorting is by submittedAt, not by position.
+    expect(kinds(approved([
+      review("carol", "APPROVED", "2026-11-02T15:00:00Z"),
+      review("bob", "APPROVED", "2026-11-02T12:00:00Z"),
+    ]))).toEqual([["bob", "leading"], ["carol", "follow-on"]]);
+  });
+
+  test("a rubber stamp then an approval are rubber stamp then leading", () => {
+    expect(kinds(approved([
+      review("bob", "APPROVED", "2026-11-02T09:10:00Z"),
+      review("carol", "APPROVED", "2026-11-02T12:00:00Z"),
+    ]))).toEqual([["bob", "rubber-stamp"], ["carol", "leading"]]);
+  });
+
+  test("a rubber stamp, an approval, then an approval are rubber stamp, leading, follow-on", () => {
+    expect(kinds(approved([
+      review("bob", "APPROVED", "2026-11-02T09:10:00Z"),
+      review("carol", "APPROVED", "2026-11-02T12:00:00Z"),
+      review("dave", "APPROVED", "2026-11-02T13:00:00Z"),
+    ]))).toEqual([["bob", "rubber-stamp"], ["carol", "leading"], ["dave", "follow-on"]]);
+  });
+
+  test("a rubber stamp is checked wherever it falls: after a leading approval it is still a rubber stamp", () => {
+    // 30 lines: under the size threshold, so nothing is a rubber stamp.
+    expect(kinds(approved([
+      review("bob", "APPROVED", "2026-11-02T09:10:00Z"),
+      review("carol", "APPROVED", "2026-11-02T09:20:00Z"),
+    ], { additions: 30 }))).toEqual([["bob", "leading"], ["carol", "follow-on"]]);
+    // Same timing on 200 lines: both are rubber stamps, so there is no leading approval.
+    expect(kinds(approved([
+      review("bob", "APPROVED", "2026-11-02T09:10:00Z"),
+      review("carol", "APPROVED", "2026-11-02T09:20:00Z"),
+    ]))).toEqual([["bob", "rubber-stamp"], ["carol", "rubber-stamp"]]);
+  });
+
+  test("one person approving twice counts only their first approval", () => {
+    // bob's quick first approval is a rubber stamp; his later one is ignored, so carol leads.
+    expect(kinds(approved([
+      review("bob", "APPROVED", "2026-11-02T09:10:00Z"),
+      review("bob", "APPROVED", "2026-11-02T12:00:00Z"),
+      review("carol", "APPROVED", "2026-11-02T13:00:00Z"),
+    ]))).toEqual([["bob", "rubber-stamp"], ["carol", "leading"]]);
+    expect(approverStats([approved([
+      review("bob", "APPROVED", "2026-11-02T12:00:00Z"),
+      review("bob", "APPROVED", "2026-11-02T14:00:00Z"),
+    ])], false)).toEqual({ bob: { approvals: 1, leading: 1, followOn: 0 } });
+  });
+
+  test("a dismissed approval is ignored, as are comments and change requests", () => {
+    expect(kinds(approved([
+      review("bob", "DISMISSED", "2026-11-02T12:00:00Z"),
+      review("erin", "CHANGES_REQUESTED", "2026-11-02T12:30:00Z"),
+      review("frank", "COMMENTED", "2026-11-02T12:45:00Z"),
+      review("carol", "APPROVED", "2026-11-02T13:00:00Z"),
+    ]))).toEqual([["carol", "leading"]]);
+  });
+
+  test("approvals by the author or a bot are ignored; a bot counts with includeBots", () => {
+    const p = approved([
+      review("alice", "APPROVED", "2026-11-02T11:00:00Z"),
+      review("renovate", "APPROVED", "2026-11-02T12:00:00Z", true),
+      review("carol", "APPROVED", "2026-11-02T13:00:00Z"),
+    ]);
+    expect(kinds(p)).toEqual([["carol", "leading"]]);
+    expect(kinds(p, true)).toEqual([["renovate", "leading"], ["carol", "follow-on"]]);
+  });
+
+  test("the rubber-stamp thresholds it is given decide what is a rubber stamp", () => {
+    // Approved 1.5h after ready for review: not a rubber stamp by default, one with maxHours 2.
+    const p = approved([
+      review("bob", "APPROVED", "2026-11-02T10:30:00Z"),
+      review("carol", "APPROVED", "2026-11-02T13:00:00Z"),
+    ]);
+    expect(kinds(p)).toEqual([["bob", "leading"], ["carol", "follow-on"]]);
+    expect(classifyApprovals(p, false, { minLines: 50, maxHours: 2 }).map((a) => a.kind))
+      .toEqual(["rubber-stamp", "leading"]);
+  });
+
+  test("approverStats counts approvals per reviewer, with rubber stamps only in the total", () => {
+    const approvers = approverStats([
+      approved([review("bob", "APPROVED", "2026-11-02T09:10:00Z"), review("carol", "APPROVED", "2026-11-02T12:00:00Z")]),
+      approved([review("carol", "APPROVED", "2026-11-02T12:00:00Z"), review("bob", "APPROVED", "2026-11-02T13:00:00Z")]),
+      approved([review("dave", "APPROVED", "2026-11-02T12:00:00Z"), review("bob", "APPROVED", "2026-11-02T13:00:00Z")]),
+      // A bot PR is not counted by default.
+      pr("renovate[bot]", { isBot: true, reviews: [review("bob", "APPROVED", "2026-11-02T12:00:00Z")] }),
+    ], false);
+    expect(approvers).toEqual({
+      bob: { approvals: 3, leading: 0, followOn: 2 },
+      carol: { approvals: 2, leading: 2, followOn: 0 },
+      dave: { approvals: 1, leading: 1, followOn: 0 },
+    });
+    expect(Object.keys(approvers.bob)).not.toContain("rubberStamps");
+    expect(followOnShare(approvers.bob)).toBe(2 / 3);
+    expect(followOnShare(approvers.carol)).toBe(0);
   });
 });
 
