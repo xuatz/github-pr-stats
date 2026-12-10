@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { Octokit } from "octokit";
+import { aggregate, median, type PR, type Review } from "./aggregate.ts";
 
 /**
  * GitHub PR review stats: who opens PRs and who reviews them.
@@ -19,6 +20,10 @@ const HELP = `Options:
   --team <slug>        only PRs authored by members of this team
   --author <login>     only PRs authored by this user (repeatable)
   --repo <name>        only PRs in this repo (repeatable)
+  --exclude-author <login>
+                       drop PRs authored by this user (repeatable)
+  --exclude-repo <name>
+                       drop PRs in this repo (repeatable)
   --since <date>       PRs created on/after this date (default: 90 days ago)
   --until <date>       PRs created on/before this date (default: today)
   --include-bots       keep PRs/reviews by bots (excluded by default)
@@ -37,6 +42,8 @@ try {
       json: { type: "string" },
       author: { type: "string", multiple: true, default: [] },
       repo: { type: "string", multiple: true, default: [] },
+      "exclude-author": { type: "string", multiple: true, default: [] },
+      "exclude-repo": { type: "string", multiple: true, default: [] },
       "include-bots": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -72,28 +79,6 @@ const octokit = new Octokit({ auth: await getToken() });
 
 // ---------- data fetching ----------
 
-type Review = {
-  author: string | null;
-  isBot: boolean;
-  state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
-  submittedAt: string | null;
-};
-
-type PR = {
-  id: string;
-  repo: string;
-  number: number;
-  title: string;
-  url: string;
-  author: string | null;
-  isBot: boolean;
-  state: "OPEN" | "CLOSED" | "MERGED";
-  createdAt: string;
-  mergedAt: string | null;
-  reviewsTruncated: boolean;
-  reviews: Review[];
-};
-
 const SEARCH_QUERY = `
 query ($q: String!, $cursor: String) {
   rateLimit { cost remaining resetAt }
@@ -114,12 +99,39 @@ query ($q: String!, $cursor: String) {
   }
 }`;
 
+// Raw shapes returned by SEARCH_QUERY. Keep these in step with the query.
+
+/** `author { login __typename }`; null when the account has been deleted. */
+type RawActor = { login: string; __typename: string } | null;
+
+type RawReview = {
+  state: Review["state"];
+  submittedAt: string | null;
+  author: RawActor;
+};
+
+type RawPullRequest = {
+  id: string;
+  number: number;
+  title: string;
+  url: string;
+  state: PR["state"];
+  createdAt: string;
+  mergedAt: string | null;
+  repository: { name: string };
+  author: RawActor;
+  reviews: { totalCount: number; nodes: RawReview[] };
+};
+
+/** A search hit that is not a PullRequest matches no fragment and comes back as `{}`. */
+type RawSearchNode = RawPullRequest | { id?: undefined } | null;
+
 type SearchResponse = {
   rateLimit: { cost: number; remaining: number; resetAt: string };
   search: {
     issueCount: number;
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
-    nodes: any[];
+    nodes: RawSearchNode[];
   };
 };
 
@@ -128,16 +140,24 @@ let lastRateLimit = null as SearchResponse["rateLimit"] | null;
 const isBotActor = (a: { login: string; __typename: string } | null) =>
   !!a && (a.__typename === "Bot" || a.login.endsWith("[bot]"));
 
-/** One search query, all pages. Search returns at most 1000 hits per query. */
-async function searchPRs(q: string): Promise<{ total: number; prs: PR[] }> {
+const fetchSearchPage = (q: string, cursor: string | null): Promise<SearchResponse> =>
+  octokit.graphql(SEARCH_QUERY, { q, cursor });
+
+/**
+ * One search query, all pages. Search returns at most 1000 hits per query.
+ * Pass `firstPage` if it was already fetched, so it isn't requested again.
+ */
+async function searchPRs(
+  q: string,
+  firstPage?: SearchResponse,
+): Promise<{ total: number; prs: PR[] }> {
   const prs: PR[] = [];
   let cursor: string | null = null;
   let total = 0;
+  let pending = firstPage;
   do {
-    const res: SearchResponse = await octokit.graphql(SEARCH_QUERY, {
-      q,
-      cursor,
-    });
+    const res: SearchResponse = pending ?? await fetchSearchPage(q, cursor);
+    pending = undefined;
     lastRateLimit = res.rateLimit;
     total = res.search.issueCount;
     for (const n of res.search.nodes) {
@@ -154,7 +174,7 @@ async function searchPRs(q: string): Promise<{ total: number; prs: PR[] }> {
         createdAt: n.createdAt,
         mergedAt: n.mergedAt,
         reviewsTruncated: n.reviews.totalCount > n.reviews.nodes.length,
-        reviews: n.reviews.nodes.map((r: any) => ({
+        reviews: n.reviews.nodes.map((r) => ({
           author: r.author?.login ?? null,
           isBot: isBotActor(r.author),
           state: r.state,
@@ -172,15 +192,16 @@ const addDays = (d: string, n: number) =>
 const daysBetween = (a: string, b: string) =>
   Math.round((Date.parse(b) - Date.parse(a)) / 86400_000);
 
-/** Search a date range, splitting it in half while it has >1000 hits. */
+/**
+ * Search a date range, splitting it in half while it has >1000 hits.
+ * The first page doubles as the count check: it is reused when the range
+ * isn't split, and only thrown away when it is.
+ */
 async function searchRange(base: string, from: string, to: string): Promise<PR[]> {
   const q = `${base} created:${from}..${to}`;
-  const probe: SearchResponse = await octokit.graphql(
-    `query ($q: String!) { rateLimit { cost remaining resetAt } search(type: ISSUE, query: $q, first: 0) { issueCount } }`,
-    { q },
-  );
-  lastRateLimit = probe.rateLimit;
-  const count = probe.search.issueCount;
+  const first = await fetchSearchPage(q, null);
+  lastRateLimit = first.rateLimit;
+  const count = first.search.issueCount;
   if (count === 0) return [];
   if (count > 1000 && from !== to) {
     const mid = addDays(from, Math.floor(daysBetween(from, to) / 2));
@@ -192,7 +213,7 @@ async function searchRange(base: string, from: string, to: string): Promise<PR[]
     console.warn(`  ! ${q}: ${count} PRs in one day, only the first 1000 are counted`);
   }
   console.log(`  ${q} -> ${count} PRs`);
-  return (await searchPRs(q)).prs;
+  return (await searchPRs(q, first)).prs;
 }
 
 async function getTeamMembers(teamSlug: string): Promise<string[]> {
@@ -204,86 +225,69 @@ async function getTeamMembers(teamSlug: string): Promise<string[]> {
   return members.map((m) => m.login);
 }
 
-// ---------- aggregation ----------
+// ---------- formatting ----------
 
-const median = (xs: number[]) => {
-  if (xs.length === 0) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
-const hours = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 3600_000;
 const fmtH = (h: number | null) =>
   h === null ? "-" : h < 48 ? `${h.toFixed(1)}h` : `${(h / 24).toFixed(1)}d`;
 
-type AuthorStats = {
-  opened: number;
-  merged: number;
-  open: number;
-  noReview: number;
-  hoursToFirstReview: number[];
-  hoursToMerge: number[];
-};
-type ReviewerStats = {
-  prsReviewed: Set<string>;
-  // distinct PRs, so re-approving after a push counts once
-  approved: Set<string>;
-  changesRequested: Set<string>;
-  commented: Set<string>;
-  hoursToFirstReview: number[];
-};
+// ---------- query building ----------
 
-function aggregate(prs: PR[], includeBots: boolean) {
-  const authors: Record<string, AuthorStats> = {};
-  const reviewers: Record<string, ReviewerStats> = {};
-  // pairs[author][reviewer] = number of the author's PRs that reviewer reviewed
-  const pairs: Record<string, Record<string, number>> = {};
+/** GitHub rejects (or truncates) search queries longer than this. */
+const MAX_QUERY_LENGTH = 256;
 
-  for (const pr of prs) {
-    if (!pr.author || (!includeBots && pr.isBot)) continue;
-    const a = (authors[pr.author] ??= {
-      opened: 0, merged: 0, open: 0, noReview: 0,
-      hoursToFirstReview: [], hoursToMerge: [],
-    });
-    a.opened++;
-    if (pr.state === "MERGED" && pr.mergedAt) {
-      a.merged++;
-      a.hoursToMerge.push(hours(pr.createdAt, pr.mergedAt));
-    }
-    if (pr.state === "OPEN") a.open++;
+/**
+ * The search queries to run, without the `created:` range.
+ *
+ * Exclusions that name something we'd search for one query each (an
+ * `--author`/team member, a `--repo`) drop it from that list, so no query is
+ * spent on it. The rest become `-author:`/`-repo:` qualifiers, so excluded PRs
+ * aren't fetched at all. Logins and repo names are matched case-insensitively,
+ * as GitHub does.
+ */
+function buildSearchBases(opts: {
+  org: string;
+  authors: string[];
+  repos: string[];
+  excludeAuthors: string[];
+  excludeRepos: string[];
+}): { queries: string[]; notes: string[] } {
+  const notes: string[] = [];
+  const lower = (xs: string[]) => new Set(xs.map((x) => x.toLowerCase()));
+  // Accept `--exclude-repo org/name` as well as the bare name `--repo` takes.
+  const repoName = (r: string) =>
+    r.toLowerCase().startsWith(`${opts.org.toLowerCase()}/`) ? r.slice(opts.org.length + 1) : r;
+  const exAuthors = lower(opts.excludeAuthors);
+  const exRepos = lower(opts.excludeRepos.map(repoName));
+  const uniq = (xs: string[]) => [...new Map(xs.map((x) => [x.toLowerCase(), x])).values()];
 
-    // Reviews by someone other than the author (self "reviews" are replies to comments).
-    const reviews = pr.reviews.filter(
-      (r) => r.author && r.author !== pr.author && r.submittedAt &&
-        r.state !== "PENDING" && (includeBots || !r.isBot),
-    );
-    if (reviews.length === 0) {
-      a.noReview++;
-      continue;
-    }
-    const first = reviews.reduce((x, y) => (x.submittedAt! < y.submittedAt! ? x : y));
-    a.hoursToFirstReview.push(hours(pr.createdAt, first.submittedAt!));
-
-    const firstByReviewer = new Map<string, string>();
-    for (const r of reviews) {
-      const login = r.author!;
-      const s = (reviewers[login] ??= {
-        prsReviewed: new Set(), approved: new Set(), changesRequested: new Set(), commented: new Set(),
-        hoursToFirstReview: [],
-      });
-      s.prsReviewed.add(pr.id);
-      if (r.state === "APPROVED") s.approved.add(pr.id);
-      else if (r.state === "CHANGES_REQUESTED") s.changesRequested.add(pr.id);
-      else if (r.state === "COMMENTED") s.commented.add(pr.id);
-      const prev = firstByReviewer.get(login);
-      if (!prev || r.submittedAt! < prev) firstByReviewer.set(login, r.submittedAt!);
-    }
-    for (const [login, at] of firstByReviewer) {
-      reviewers[login].hoursToFirstReview.push(hours(pr.createdAt, at));
-      (pairs[pr.author] ??= {})[login] = (pairs[pr.author][login] ?? 0) + 1;
-    }
+  const authors = uniq(opts.authors).filter((a) => !exAuthors.has(a.toLowerCase()));
+  const repos = uniq(opts.repos).filter((r) => !exRepos.has(r.toLowerCase()));
+  if (opts.authors.length && exAuthors.size) {
+    const dropped = uniq(opts.authors).length - authors.length;
+    notes.push(`Excluded ${dropped} of ${uniq(opts.authors).length} authors from the author list`);
   }
-  return { authors, reviewers, pairs };
+  if (opts.repos.length && exRepos.size) {
+    const dropped = uniq(opts.repos).length - repos.length;
+    notes.push(`Excluded ${dropped} of ${uniq(opts.repos).length} repos from the repo list`);
+  }
+  if ((opts.authors.length && !authors.length) || (opts.repos.length && !repos.length)) {
+    return { queries: [], notes };
+  }
+
+  // With an author list each query already names one author, so -author: adds nothing.
+  const negAuthors = authors.length ? [] : [...exAuthors].map((a) => `-author:${a}`);
+  // With a repo list each query already names one repo, so -repo: adds nothing.
+  const negRepos = repos.length ? [] : [...exRepos].map((r) => `-repo:${opts.org}/${r}`);
+  const exclusions = [...negAuthors, ...negRepos].join(" ");
+
+  const scopes = repos.length ? repos.map((r) => `repo:${opts.org}/${r}`) : [`org:${opts.org}`];
+  const authorScopes = authors.length ? authors.map((a) => `author:${a}`) : [""];
+  const queries = scopes.flatMap((scope) =>
+    authorScopes.map((author) =>
+      `${scope} is:pr ${author} ${exclusions}`.trim().replace(/\s+/g, " ")
+    )
+  );
+  return { queries, notes };
 }
 
 // ---------- main ----------
@@ -298,18 +302,35 @@ if (import.meta.main) {
     console.log(`Team ${args.team}: ${members.length} members`);
     authorFilter = [...authorFilter, ...members];
   }
-  const repos = args.repo;
 
-  const scopes = repos.length ? repos.map((r) => `repo:${org}/${r}`) : [`org:${org}`];
-  const authorScopes = authorFilter.length ? authorFilter.map((a) => `author:${a}`) : [""];
+  const bases = buildSearchBases({
+    org,
+    authors: authorFilter,
+    repos: args.repo,
+    excludeAuthors: args["exclude-author"],
+    excludeRepos: args["exclude-repo"],
+  });
+  for (const note of bases.notes) console.log(note);
+  if (bases.queries.length === 0) {
+    console.error("Nothing to search: every --author/--team member or --repo is excluded.");
+    process.exit(1);
+  }
+  // `created:YYYY-MM-DD..YYYY-MM-DD` keeps the same length when searchRange splits it.
+  const dateQualifier = ` created:${since}..${until}`;
+  for (const base of bases.queries) {
+    const len = base.length + dateQualifier.length;
+    if (len > MAX_QUERY_LENGTH) {
+      console.warn(
+        `  ! query is ${len} chars, over GitHub's ${MAX_QUERY_LENGTH}-char search limit; ` +
+          `results may be silently empty or wrong: ${base}`,
+      );
+    }
+  }
 
   const started = Date.now();
   const byId = new Map<string, PR>();
-  for (const scope of scopes) {
-    for (const author of authorScopes) {
-      const base = `${scope} is:pr ${author}`.trim().replace(/\s+/g, " ");
-      for (const pr of await searchRange(base, since, until)) byId.set(pr.id, pr);
-    }
+  for (const base of bases.queries) {
+    for (const pr of await searchRange(base, since, until)) byId.set(pr.id, pr);
   }
   const prs = [...byId.values()];
   const { authors, reviewers, pairs } = aggregate(prs, args["include-bots"]);

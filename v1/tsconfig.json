@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "types": ["bun"]
   },
-  "include": ["main.ts"]
+  "include": ["*.ts"]
 }
