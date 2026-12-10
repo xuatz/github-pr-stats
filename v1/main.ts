@@ -6,6 +6,7 @@ import {
 } from "./aggregate.ts";
 import { renderHtml } from "./html.ts";
 import { buildReport } from "./report.ts";
+import { createdQualifier, dayWindow, type SearchWindow, splitWindow } from "./search-range.ts";
 import { splitReviewers } from "./team.ts";
 
 /**
@@ -248,30 +249,26 @@ async function searchPRs(
   return { total, prs };
 }
 
-const addDays = (d: string, n: number) =>
-  new Date(Date.parse(d) + n * 86400_000).toISOString().slice(0, 10);
-const daysBetween = (a: string, b: string) =>
-  Math.round((Date.parse(b) - Date.parse(a)) / 86400_000);
-
 /**
- * Search a date range, splitting it in half while it has >1000 hits.
- * The first page doubles as the count check: it is reused when the range
+ * Search a `created:` window, splitting it in half while it has >1000 hits,
+ * down to a 1-minute floor.
+ * The first page doubles as the count check: it is reused when the window
  * isn't split, and only thrown away when it is.
  */
-async function searchRange(base: string, from: string, to: string): Promise<PR[]> {
-  const q = `${base} created:${from}..${to}`;
+async function searchRange(base: string, range: SearchWindow): Promise<PR[]> {
+  const q = `${base} ${createdQualifier(range)}`;
   const first = await fetchSearchPage(q, null);
   lastRateLimit = first.rateLimit;
   const count = first.search.issueCount;
   if (count === 0) return [];
-  if (count > 1000 && from !== to) {
-    const mid = addDays(from, Math.floor(daysBetween(from, to) / 2));
-    const left = await searchRange(base, from, mid);
-    const right = await searchRange(base, addDays(mid, 1), to);
+  const halves = count > 1000 ? splitWindow(range) : null;
+  if (halves) {
+    const left = await searchRange(base, halves[0]);
+    const right = await searchRange(base, halves[1]);
     return [...left, ...right];
   }
   if (count > 1000) {
-    console.warn(`  ! ${q}: ${count} PRs in one day, only the first 1000 are counted`);
+    console.warn(`  ! ${q}: ${count} PRs in a 1-minute window, only the first 1000 are counted`);
   }
   console.log(`  ${q} -> ${count} PRs`);
   return (await searchPRs(q, first)).prs;
@@ -378,8 +375,9 @@ if (import.meta.main) {
     console.error("Nothing to search: every --author/--team member or --repo is excluded.");
     process.exit(1);
   }
-  // `created:YYYY-MM-DD..YYYY-MM-DD` keeps the same length when searchRange splits it.
-  const dateQualifier = ` created:${since}..${until}`;
+  // Timestamps keep the same length when searchRange splits the window.
+  const range = dayWindow(since, until);
+  const dateQualifier = ` ${createdQualifier(range)}`;
   for (const base of bases.queries) {
     const len = base.length + dateQualifier.length;
     if (len > MAX_QUERY_LENGTH) {
@@ -393,7 +391,7 @@ if (import.meta.main) {
   const started = Date.now();
   const byId = new Map<string, PR>();
   for (const base of bases.queries) {
-    for (const pr of await searchRange(base, since, until)) byId.set(pr.id, pr);
+    for (const pr of await searchRange(base, range)) byId.set(pr.id, pr);
   }
   const prs = [...byId.values()];
   const { authors, reviewers, pairs } = aggregate(prs, args["include-bots"]);
