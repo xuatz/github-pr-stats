@@ -213,7 +213,7 @@ export function sizeStats(prs: PR[], includeBots: boolean) {
       .filter((r) => isReview(pr, r, includeBots))
       .map((r) => r.submittedAt!)
       .sort()[0];
-    if (firstAt) b.hoursToFirstReview.push(hours(pr.createdAt, firstAt));
+    if (firstAt) b.hoursToFirstReview.push(hours(waitStart(pr, firstAt), firstAt));
     if (pr.state === "MERGED" && pr.mergedAt) b.hoursToMerge.push(hours(pr.createdAt, pr.mergedAt));
   }
 

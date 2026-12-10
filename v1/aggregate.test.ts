@@ -271,6 +271,20 @@ describe("sizeStats", () => {
     });
   });
 
+  test("first-review time starts when a draft PR was marked ready for review", () => {
+    // Opened as a draft on Monday, marked ready Wednesday 09:00, reviewed 2h later.
+    const { buckets } = sizeStats([
+      pr("alice", {
+        ...lines(30, 10),
+        createdAt: "2026-11-02T09:00:00Z",
+        readyForReviewAt: "2026-11-04T09:00:00Z",
+        reviews: [review("bob", "APPROVED", "2026-11-04T11:00:00Z")],
+      }),
+    ], false);
+
+    expect(buckets.S.hoursToFirstReview).toEqual([2]);
+  });
+
   // Consumer: the "PR size by author" table.
   test("median lines changed per author, without bot PRs by default", () => {
     const { authors } = sizeStats([
