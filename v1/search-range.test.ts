@@ -2,7 +2,7 @@
 // search while it has >1000 hits.
 import { describe, expect, test } from "bun:test";
 import {
-  createdQualifier, dayWindow, MIN_WINDOW_SECONDS, type SearchWindow, splitWindow, windowQualifier,
+  createdQualifier, dayWindow, MIN_WINDOW_SECONDS, searchAllInRange, type SearchWindow, splitWindow, windowQualifier,
 } from "./search-range.ts";
 
 const seconds = (w: SearchWindow) => (Date.parse(w.to) - Date.parse(w.from)) / 1000 + 1;
@@ -88,5 +88,24 @@ describe("windowQualifier", () => {
     expect(windowQualifier("created", left)).toBe(createdQualifier(left));
     expect(windowQualifier("updated", left)).toBe(`updated:${left.from}..${left.to}`);
     expect(windowQualifier("updated", left).length).toBe(createdQualifier(left).length);
+  });
+});
+
+describe("searchAllInRange", () => {
+  test("follows pages, and splits a window while it has >1000 hits", async () => {
+    const w = dayWindow("2026-10-01", "2026-10-02");
+    const calls: string[] = [];
+    const nodes = await searchAllInRange<string>("is:pr author:me", w, async (q, cursor) => {
+      calls.push(`${q} ${cursor ?? "-"}`);
+      if (q.endsWith(createdQualifier(w))) return { issueCount: 1500, hasNextPage: true, endCursor: "x", nodes: [] };
+      if (q.includes("2026-10-01T00:00:00Z")) {
+        return cursor
+          ? { issueCount: 2, hasNextPage: false, endCursor: null, nodes: ["b"] }
+          : { issueCount: 2, hasNextPage: true, endCursor: "c1", nodes: ["a"] };
+      }
+      return { issueCount: 0, hasNextPage: false, endCursor: null, nodes: [] };
+    });
+    expect(nodes).toEqual(["a", "b"]);
+    expect(calls.length).toBe(4); // whole window, left page 1 + 2, right (empty)
   });
 });

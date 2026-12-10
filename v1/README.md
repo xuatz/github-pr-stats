@@ -13,6 +13,8 @@ bun run stats --org my-org --team my-team --html report.html # also write an HTM
 bun run stats --org org-a --org org-b --personal       # two orgs plus your own repos
 bun run stats --all-orgs                                # every org you belong to
 bun run stats --org my-org --user alice --html alice.html   # one person's PRs and reviews
+bun run stats --my-repos                                # repos you authored or reviewed in
+bun run stats --my-repos --org my-org                   # ...only those in my-org
 bun run stats --help
 ```
 
@@ -37,7 +39,7 @@ When the scope covers more than one owner, repos are named `owner/name` everywhe
 
 ### Personal report (`--user`)
 
-`--user <login>` prints a personal report for one person instead of the team report, in the console, in `--html` and in `--json`. The scope works as usual (see [Scope](#scope): `--org`, `--all-orgs`, `--personal`, `GITHUB_PR_STATS_ORG`, plus `--repo`, `--exclude-repo`, `--since`, `--until`, `--include-bots`). `--team`, `--author` and `--exclude-author` pick authors for the team report, so they can't be combined with `--user`: the script exits with an error and the help text. The login is matched case-insensitively.
+`--user <login>` prints a personal report for one person instead of the team report, in the console, in `--html` and in `--json`. The scope works as usual (see [Scope](#scope): `--org`, `--all-orgs`, `--personal`, `GITHUB_PR_STATS_ORG`, `--my-repos`, plus `--repo`, `--exclude-repo`, `--since`, `--until`, `--include-bots`). `--team`, `--author` and `--exclude-author` pick authors for the team report, so they can't be combined with `--user`: the script exits with an error and the help text. The login is matched case-insensitively.
 
 The header shows the login, the date range and the repository scope. The report has two sections, and a different date decides what is included in each:
 
@@ -51,6 +53,17 @@ The person's own approvals are never marked as rubber stamps anywhere in the rep
 It runs two searches over the scope: the person's PRs (`author:<login>` with `created:`, as usual), and the PRs they reviewed (`reviewed-by:<login> updated:>=<since>`). A PR's last update is never earlier than any review on it, so every review submitted since `--since` is on a PR updated since then. The `updated:` range runs from `--since` to the end of today (UTC) rather than `--until`, for the same reason, and it goes through the same range splitting and response cache as the `created:` search: GitHub treats `updated:` as a timestamp range just like `created:`, so a window with more than 1,000 hits is halved the same way. A PR updated while the run is going can move to a later window; PRs found twice are counted once.
 
 `--json` writes the report as built by `buildUserReport()` in `user-report.ts`: `{ login, org, since, until, scope, includeBots, generatedAt, rubberStamp, authored: { opened, merged, medianHoursToFirstReview, prs: [...] }, reviews: { prsReviewed, byState: { approved, changesRequested, commented, dismissed }, medianTurnaroundHours, leadingApprovals, followOnApprovals, prs: [...] } }`. `rubberStamp` holds the thresholds behind the authored PRs' flag.
+
+### Your active repos (`--my-repos`)
+
+`--my-repos` reports only on the repos you're active in. Before the main fetch it runs two searches over the date range: PRs you authored (`is:pr author:<you>`) and PRs you reviewed (`is:pr reviewed-by:<you>`). The distinct `owner/name` repos from both become the scope, as if you had passed `--repo owner/name` for each one. It prints how many repos it found and the first 10 before fetching. If you authored or reviewed no PR in the range, it stops with a message saying so instead of running an empty report.
+
+- It counts as a scope by itself, across every owner you can see, so it needs no org choice and ignores `GITHUB_PR_STATS_ORG`.
+- With `--org`, `--all-orgs` or `--personal` it keeps only the active repos owned by those accounts.
+- Repos are named `owner/name` when the active repos have more than one owner. `--team` works when they all belong to one org.
+- `--exclude-repo` still applies. Without `--org`/`--personal` it takes any `owner/name`, or a bare name when the active repos have one owner.
+- It can't be combined with `--repo`.
+- The two searches fetch only each PR's repo (100 per page), are split by date like the main search, and are cached like every other response.
 
 ### Response cache
 

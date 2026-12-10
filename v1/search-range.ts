@@ -48,3 +48,45 @@ export function splitWindow(w: SearchWindow): [SearchWindow, SearchWindow] | nul
     { from: iso(mid), to: w.to },
   ];
 }
+
+/** One page of a GitHub search, reduced to what searchAllInRange() needs. */
+export type SearchPage<T> = {
+  issueCount: number;
+  hasNextPage: boolean;
+  endCursor: string | null;
+  nodes: T[];
+};
+
+/**
+ * Every hit of `base` over a `created:` window, all pages, splitting the window
+ * in half while it has >1000 hits (search's cap), down to the 1-minute floor.
+ * The first page doubles as the count check. I/O comes in through `fetchPage`,
+ * so tests can pass a fake; main.ts passes a cached GraphQL search.
+ */
+export async function searchAllInRange<T>(
+  base: string,
+  range: SearchWindow,
+  fetchPage: (q: string, cursor: string | null) => Promise<SearchPage<T>>,
+  log: (line: string) => void = () => {},
+): Promise<T[]> {
+  const q = `${base} ${createdQualifier(range)}`;
+  const first = await fetchPage(q, null);
+  if (first.issueCount === 0) return [];
+  const halves = first.issueCount > 1000 ? splitWindow(range) : null;
+  if (halves) {
+    const left = await searchAllInRange(base, halves[0], fetchPage, log);
+    const right = await searchAllInRange(base, halves[1], fetchPage, log);
+    return [...left, ...right];
+  }
+  if (first.issueCount > 1000) {
+    log(`  ! ${q}: ${first.issueCount} PRs in a 1-minute window, only the first 1000 are counted`);
+  }
+  log(`  ${q} -> ${first.issueCount} PRs`);
+  const nodes = [...first.nodes];
+  let page = first;
+  while (page.hasNextPage && page.endCursor) {
+    page = await fetchPage(q, page.endCursor);
+    nodes.push(...page.nodes);
+  }
+  return nodes;
+}

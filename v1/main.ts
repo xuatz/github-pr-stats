@@ -6,13 +6,14 @@ import {
 } from "./aggregate.ts";
 import { createResponseCache, defaultCacheDir } from "./cache.ts";
 import { renderHtml, renderUserHtml } from "./html.ts";
+import { discoverActiveRepos, type RepoNode, repoListSummary, resolveMyRepos } from "./my-repos.ts";
 import { buildReport } from "./report.ts";
 import {
-  buildSearchBases, needsOrgList, type Owner, repoLabel, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
+  buildSearchBases, needsOrgList, type Owner, type RepoRef, repoLabel, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
   showsOwner, teamOrg,
 } from "./scope.ts";
 import {
-  createdQualifier, dayWindow, type SearchWindow, splitWindow, type WindowField, windowQualifier,
+  createdQualifier, dayWindow, searchAllInRange, type SearchWindow, splitWindow, type WindowField, windowQualifier,
 } from "./search-range.ts";
 import { splitReviewers } from "./team.ts";
 import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
@@ -30,6 +31,7 @@ import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type User
  *   bun stats --org my-org --repo my-repo --json out.json
  *   bun stats --org my-org --team my-team --html report.html
  *   bun stats --org a --org b --personal
+ *   bun stats --my-repos
  */
 
 const HELP = `Scope (which owners' repos to search), first match wins:
@@ -41,6 +43,11 @@ const HELP = `Scope (which owners' repos to search), first match wins:
   3. your personal repos, if you're a member of no org
   4. otherwise an error listing your orgs (even just one): pick a scope
   With more than one owner, repos are shown as owner/name.
+
+  --my-repos           only repos where you authored or reviewed a PR
+                       created in the date range (any owner). Counts as
+                       a scope by itself; with --org/--all-orgs/--personal
+                       it keeps only those owners' repos. Not with --repo
 
 Options:
   --team <slug>        only PRs authored by members of this team (needs
@@ -83,6 +90,7 @@ try {
       org: { type: "string", multiple: true, default: [] },
       "all-orgs": { type: "boolean", default: false },
       personal: { type: "boolean", default: false },
+      "my-repos": { type: "boolean", default: false },
       team: { type: "string" },
       since: { type: "string" },
       until: { type: "string" },
@@ -146,6 +154,7 @@ const scopeFlags: ScopeFlags = {
   allOrgs: args["all-orgs"],
   personal: args.personal,
   envOrg: process.env.GITHUB_PR_STATS_ORG,
+  myRepos: args["my-repos"],
 };
 const today = new Date().toISOString().slice(0, 10);
 const since = args.since ??
@@ -334,6 +343,32 @@ async function searchRange(base: string, range: SearchWindow, field: WindowField
   return (await searchPRs(q, first)).prs;
 }
 
+// --my-repos discovery (#32): only each hit's repo, 100 per page.
+const REPO_SEARCH_QUERY = `
+query ($q: String!, $cursor: String) {
+  rateLimit { cost remaining resetAt }
+  search(type: ISSUE, query: $q, first: 100, after: $cursor) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { repository { name owner { login } } } }
+  }
+}`;
+
+type RepoSearchResponse = Omit<SearchResponse, "search"> & {
+  search: Omit<SearchResponse["search"], "nodes"> & { nodes: RepoNode[] };
+};
+
+/** The hits' repos for one discovery query over the range, cached and split like the main search. */
+const searchRepoNodes = (range: SearchWindow) => (base: string) =>
+  searchAllInRange<RepoNode>(base, range, async (q, cursor) => {
+    const res = await cache.through(
+      { query: REPO_SEARCH_QUERY, variables: { q, cursor } },
+      () => octokit.graphql<RepoSearchResponse>(REPO_SEARCH_QUERY, { q, cursor }),
+    );
+    lastRateLimit = res.rateLimit;
+    return { issueCount: res.search.issueCount, ...res.search.pageInfo, nodes: res.search.nodes };
+  }, console.log);
+
 async function getTeamMembers(org: string, teamSlug: string): Promise<string[]> {
   const params = { org, team_slug: teamSlug, per_page: 100 };
   const members = await cache.through(
@@ -373,21 +408,54 @@ async function chooseScope(login: string): Promise<Owner[]> {
 }
 
 /** `--repo`/`--exclude-repo` values as repos in scope; exits on an ambiguous or out-of-scope one. */
-function repoRefs(flag: string, values: string[], owners: Owner[]) {
-  const r = resolveRepoRefs(flag, values, owners);
+function repoRefs(flag: string, values: string[], owners: Owner[], opts?: { anyOwner?: boolean }) {
+  const r = resolveRepoRefs(flag, values, owners, opts);
   if ("error" in r) exitWithError(r.error);
   return r.repos;
+}
+
+/**
+ * The owners and repos a run searches, shared by the team report and --user:
+ * #30's scope, narrowed to the active repos with --my-repos (#32).
+ */
+async function resolveRunScope(
+  login: string,
+  range: SearchWindow,
+  f: { myRepos: boolean; repo: string[]; excludeRepo: string[] },
+) {
+  let owners = await chooseScope(login);
+  let repoFilter: RepoRef[];
+  let excludeRepoFilter: RepoRef[];
+  if (f.myRepos) {
+    if (f.repo.length) exitWithError("--repo can't be combined with --my-repos: --my-repos picks the repos");
+    console.log(`Finding repos where ${login} authored or reviewed a PR created ${since}..${until}`);
+    const active = await discoverActiveRepos(login, searchRepoNodes(range));
+    const mine = resolveMyRepos({ active, scopeOwners: owners, login, since, until });
+    if ("error" in mine) exitWithError(mine.error);
+    // --exclude-repo is checked against the --org/--personal scope if given, else any owner.
+    excludeRepoFilter = owners.length
+      ? repoRefs("--exclude-repo", f.excludeRepo, owners)
+      : repoRefs("--exclude-repo", f.excludeRepo, mine.owners, { anyOwner: true });
+    owners = mine.owners;
+    repoFilter = mine.repos;
+    showOwner = showsOwner(owners);
+    console.log(repoListSummary(repoFilter, showOwner));
+  } else {
+    repoFilter = repoRefs("--repo", f.repo, owners);
+    excludeRepoFilter = repoRefs("--exclude-repo", f.excludeRepo, owners);
+  }
+  return { owners, repoFilter, excludeRepoFilter };
 }
 
 // ---------- main ----------
 
 if (import.meta.main && !args.user) {
   const { data: me } = await octokit.rest.users.getAuthenticated();
-  const owners = await chooseScope(me.login);
+  // Timestamps keep the same length when searchRange splits the window.
+  const range = dayWindow(since, until);
+  const { owners, repoFilter, excludeRepoFilter } = await resolveRunScope(me.login, range, { myRepos: args["my-repos"], repo: args.repo, excludeRepo: args["exclude-repo"] });
   const scope = scopeLabel(owners);
   console.log(`Hello, ${me.login}. Scope: ${scope}, PRs created ${since}..${until}`);
-  const repoFilter = repoRefs("--repo", args.repo, owners);
-  const excludeRepoFilter = repoRefs("--exclude-repo", args["exclude-repo"], owners);
 
   let authorFilter: string[] = args.author;
   // The whole team, before --exclude-author: membership doesn't depend on filtering.
@@ -409,11 +477,9 @@ if (import.meta.main && !args.user) {
   });
   for (const note of bases.notes) console.log(note);
   if (bases.queries.length === 0) {
-    console.error("Nothing to search: every --author/--team member or --repo is excluded.");
+    console.error("Nothing to search: every --author/--team member or repo is excluded.");
     process.exit(1);
   }
-  // Timestamps keep the same length when searchRange splits the window.
-  const range = dayWindow(since, until);
   const dateQualifier = ` ${createdQualifier(range)}`;
   for (const base of bases.queries) {
     const len = base.length + dateQualifier.length;
@@ -681,15 +747,14 @@ function printRunSummary() {
  * for the same reason, and is split by searchRange() exactly like `created:`.
  */
 async function runUserReport(o: {
-  login: string; repos: string[]; excludeRepos: string[]; includeBots: boolean; json?: string; html?: string;
+  login: string; myRepos: boolean; repo: string[]; excludeRepo: string[]; includeBots: boolean; json?: string;
+  html?: string;
 }) {
   const { login } = o;
   const { data: me } = await octokit.rest.users.getAuthenticated();
-  const owners = await chooseScope(me.login);
+  const { owners, repoFilter, excludeRepoFilter } = await resolveRunScope(me.login, dayWindow(since, until), o);
   const org = scopeLabel(owners);
   console.log(`Hello, ${me.login}. Scope: ${org}, personal report for ${login}, ${since}..${until}`);
-  const repoFilter = repoRefs("--repo", o.repos, owners);
-  const excludeRepoFilter = repoRefs("--exclude-repo", o.excludeRepos, owners);
   const label = (r: { owner: string; name: string }) => (showsOwner(owners) ? `${r.owner}/${r.name}` : r.name);
 
   const scope = { owners, repos: repoFilter, excludeAuthors: [], excludeRepos: excludeRepoFilter };
@@ -787,7 +852,7 @@ function printUserReport(r: UserReport) {
 
 if (import.meta.main && args.user) {
   await runUserReport({
-    login: args.user, repos: args.repo, excludeRepos: args["exclude-repo"],
+    login: args.user, myRepos: args["my-repos"], repo: args.repo, excludeRepo: args["exclude-repo"],
     includeBots: args["include-bots"], json: args.json, html: args.html,
   });
 }

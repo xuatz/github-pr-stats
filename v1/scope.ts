@@ -17,6 +17,12 @@ export type ScopeFlags = {
   personal: boolean;
   /** `GITHUB_PR_STATS_ORG`; empty counts as unset. */
   envOrg?: string;
+  /**
+   * `--my-repos` (#32): an explicit scope by itself, covering every repo the user
+   * authored or reviewed a PR in. Alone, resolveScope() returns no owners (no
+   * owner limit); with `--org`/`--all-orgs`/`--personal` it narrows to those owners.
+   */
+  myRepos?: boolean;
 };
 
 export type ScopeInput = ScopeFlags & {
@@ -34,7 +40,7 @@ const hasExplicitScope = (f: ScopeFlags) => f.orgs.length > 0 || f.allOrgs || f.
 
 /** Whether resolveScope() needs the user's org list, so main can skip that request otherwise. */
 export const needsOrgList = (f: ScopeFlags) =>
-  f.allOrgs || (!hasExplicitScope(f) && !f.envOrg?.trim());
+  f.allOrgs || (!hasExplicitScope(f) && !f.myRepos && !f.envOrg?.trim());
 
 /** De-duplicated case-insensitively, keeping the first spelling. */
 const uniqCI = (xs: string[]) => xs.filter((x, i) => xs.findIndex((y) => y.toLowerCase() === x.toLowerCase()) === i);
@@ -47,6 +53,9 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
  * 3. else, if the user is in no orgs, their personal repos (with a note saying so);
  * 4. else an error listing their orgs and the flags to pick one, even for exactly
  *    one org, since they may want personal repos only. Never prompts.
+ *
+ * `--my-repos` counts as an explicit scope: without the other flags it returns no
+ * owners (every owner the user can see) and ignores `GITHUB_PR_STATS_ORG`.
  */
 export function resolveScope(input: ScopeInput): ScopeResult {
   const orgs = input.orgs.map((o) => o.trim());
@@ -78,6 +87,8 @@ export function resolveScope(input: ScopeInput): ScopeResult {
     if (input.personal) owners = [...owners.filter((o) => o.login.toLowerCase() !== login), user];
     return { owners, notes };
   }
+
+  if (input.myRepos) return { owners: [], notes: [] };
 
   const envOrg = input.envOrg?.trim();
   if (envOrg) return { owners: [{ kind: "org", login: envOrg }], notes: [] };
@@ -115,11 +126,14 @@ export function scopeLabel(owners: Owner[]): string {
 /**
  * `--repo`/`--exclude-repo` values as repos in scope. `owner/name` must name an
  * owner in scope; a bare name is accepted only when the scope has one owner.
+ * With `anyOwner` (`--my-repos` with no owner limit), an `owner/name` whose owner
+ * isn't in `owners` is kept as typed instead of being an error.
  */
 export function resolveRepoRefs(
   flag: string,
   values: string[],
   owners: Owner[],
+  opts: { anyOwner?: boolean } = {},
 ): { repos: RepoRef[] } | { error: string } {
   const repos: RepoRef[] = [];
   const list = owners.map((o) => o.login).join(", ");
@@ -137,7 +151,8 @@ export function resolveRepoRefs(
     }
     const ownerPart = value.slice(0, slash).toLowerCase();
     const name = value.slice(slash + 1);
-    const owner = owners.find((o) => o.login.toLowerCase() === ownerPart);
+    const owner = owners.find((o) => o.login.toLowerCase() === ownerPart) ??
+      (opts.anyOwner ? { kind: "org" as const, login: value.slice(0, slash) } : undefined);
     if (!owner || !name || name.includes("/")) {
       return {
         error: owner

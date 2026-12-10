@@ -148,6 +148,12 @@ describe("resolveRepoRefs", () => {
     const r = resolveRepoRefs("--repo", ["other/web"], [org("acme")]);
     expect("error" in r && r.error).toContain("outside the scope");
   });
+
+  test("anyOwner (--my-repos with no owner limit) keeps an owner/name outside the owners as typed", () => {
+    expect(resolveRepoRefs("--exclude-repo", ["other/web", "ACME/api"], [org("acme")], { anyOwner: true })).toEqual({
+      repos: [{ owner: "other", name: "web" }, { owner: "acme", name: "api" }],
+    });
+  });
 });
 
 describe("teamOrg", () => {
