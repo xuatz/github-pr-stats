@@ -63,7 +63,7 @@ export function createResponseCache(opts: {
     let entry: Entry;
     try {
       entry = JSON.parse(text);
-      if (typeof entry?.writtenAt !== "number" || !("response" in entry)) throw new Error("bad shape");
+      if (typeof entry?.writtenAt !== "number" || entry.response == null) throw new Error("bad shape");
     } catch {
       warn(`  ! ignoring corrupt cache file ${file}`);
       return null; // overwritten by the fresh entry
@@ -106,7 +106,8 @@ export function createResponseCache(opts: {
       }
       const response = await fetch();
       stats.misses++;
-      await store(file, response);
+      // An empty response is never worth replaying (GitHub sends one when a query times out).
+      if (response != null) await store(file, response);
       return response;
     },
   };

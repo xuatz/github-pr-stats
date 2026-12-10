@@ -17,6 +17,7 @@ import {
   createdBeforeQualifier, createdQualifier, dayWindow, searchAllInRange, type SearchWindow, splitWindow,
   type WindowField, windowQualifier,
 } from "./search-range.ts";
+import { fetchWithRetry } from "./retry.ts";
 import { splitReviewers } from "./team.ts";
 import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
 
@@ -189,9 +190,9 @@ const cache = createResponseCache({ dir: defaultCacheDir(), read: !args["no-cach
 // ---------- data fetching ----------
 
 const SEARCH_QUERY = `
-query ($q: String!, $cursor: String) {
+query ($q: String!, $cursor: String, $first: Int!) {
   rateLimit { cost remaining resetAt }
-  search(type: ISSUE, query: $q, first: 50, after: $cursor) {
+  search(type: ISSUE, query: $q, first: $first, after: $cursor) {
     issueCount
     pageInfo { hasNextPage endCursor }
     nodes {
@@ -267,10 +268,18 @@ let showOwner = false;
 const isBotActor = (a: { login: string; __typename: string } | null) =>
   !!a && (a.__typename === "Bot" || a.login.endsWith("[bot]"));
 
+/**
+ * One page of a search. Retries GitHub's empty "timed out" responses with
+ * smaller pages (see retry.ts); the page size isn't part of the cache key,
+ * because the next page always starts from the cursor this one returned.
+ */
 const fetchSearchPage = (q: string, cursor: string | null): Promise<SearchResponse> =>
   cache.through(
     { query: SEARCH_QUERY, variables: { q, cursor } },
-    () => octokit.graphql<SearchResponse>(SEARCH_QUERY, { q, cursor }),
+    () => fetchWithRetry(
+      (first) => octokit.graphql<SearchResponse>(SEARCH_QUERY, { q, cursor, first }),
+      { isValid: (res) => Array.isArray(res.search?.nodes) },
+    ),
   );
 
 /**
@@ -373,7 +382,10 @@ const searchRepoNodes = (range: SearchWindow) => (base: string) =>
   searchAllInRange<RepoNode>(base, range, async (q, cursor) => {
     const res = await cache.through(
       { query: REPO_SEARCH_QUERY, variables: { q, cursor } },
-      () => octokit.graphql<RepoSearchResponse>(REPO_SEARCH_QUERY, { q, cursor }),
+      // A light query: retry an empty response at the same size.
+      () => fetchWithRetry(() => octokit.graphql<RepoSearchResponse>(REPO_SEARCH_QUERY, { q, cursor }), {
+        isValid: (res) => Array.isArray(res.search?.nodes), sizes: [100, 100, 100],
+      }),
     );
     lastRateLimit = res.rateLimit;
     return { issueCount: res.search.issueCount, ...res.search.pageInfo, nodes: res.search.nodes };

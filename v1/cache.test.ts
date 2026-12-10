@@ -133,3 +133,22 @@ test("the cache lives in $XDG_CACHE_HOME, else ~/.cache", () => {
   expect(defaultCacheDir({}, "/home/me")).toBe("/home/me/.cache/github-pr-stats");
   expect(defaultCacheDir({ XDG_CACHE_HOME: "" }, "/home/me")).toBe("/home/me/.cache/github-pr-stats");
 });
+
+describe("empty responses (GitHub's timed-out queries)", () => {
+  test("an empty response is returned but never written", async () => {
+    const cache = createResponseCache({ dir, now, warn });
+    expect(await cache.through(page("org:acme is:pr"), async () => undefined)).toBeUndefined();
+    expect(await cache.through(page("org:acme is:pr"), async () => null)).toBeNull();
+    expect(existsSync(dir) ? readdirSync(dir) : []).toEqual([]);
+  });
+
+  test("a cached null entry from an older run is refetched, not replayed", async () => {
+    const file = join(dir, `${cacheKey(page("org:acme is:pr"))}.json`);
+    writeFileSync(file, JSON.stringify({ writtenAt: clock, response: null }));
+    const fetch = counter();
+    expect(await createResponseCache({ dir, now, warn }).through(page("org:acme is:pr"), fetch))
+      .toEqual({ search: { issueCount: 1 } });
+    expect(fetch.calls).toBe(1);
+    expect(JSON.parse(readFileSync(file, "utf8")).response).toEqual({ search: { issueCount: 1 } });
+  });
+});
