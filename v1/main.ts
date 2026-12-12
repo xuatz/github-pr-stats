@@ -16,8 +16,8 @@ import {
 } from "./scope.ts";
 import { dayWindow, forEachPageInRange, searchAllInRange, type SearchWindow } from "./search-range.ts";
 import { fetchWithRetry } from "./retry.ts";
-import { defaultStorePath, openStore, type SyncTarget } from "./store.ts";
-import { offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./sync.ts";
+import { defaultStorePath, openStore, type TargetCoverage } from "./store.ts";
+import { longestSyncQuery, offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./sync.ts";
 import { splitReviewers } from "./team.ts";
 import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
 
@@ -293,7 +293,7 @@ const resync: boolean = args.resync;
 const store = openStore(storePath);
 
 /** One Sync target's coverage, as `--json` reports it. */
-type StoreTargetInfo = { target: SyncTarget; coveredFrom: string; updatedFrom: string; syncedAt: string };
+type StoreTargetInfo = Pick<TargetCoverage, "target" | "coveredFrom" | "updatedFrom" | "syncedAt">;
 
 /**
  * Bring the run's Sync targets up to date (unless `--offline`), then read
@@ -302,10 +302,8 @@ type StoreTargetInfo = { target: SyncTarget; coveredFrom: string; updatedFrom: s
  */
 async function loadFromStore(owners: Owner[], myRepos: RepoRef[] | null) {
   const targets = syncTargetsFor({ owners, myRepos, store });
-  // Only a repo: target's query names more than an owner; the longest one a sync runs
-  // adds `created:<T` and an `updated:` window to `repo:x/y is:pr`.
-  for (const t of targets.filter((t) => t.startsWith("repo:"))) {
-    const len = `${t} is:pr created:<${since}T00:00:00Z updated:${since}T00:00:00Z..${since}T00:00:00Z`.length;
+  for (const t of targets) {
+    const len = longestSyncQuery(t, since);
     if (len > MAX_QUERY_LENGTH) {
       console.warn(`  ! ${t}: its sync queries are ${len} chars, over GitHub's ${MAX_QUERY_LENGTH}-char search limit`);
     }

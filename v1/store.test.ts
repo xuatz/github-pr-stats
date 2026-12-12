@@ -46,13 +46,21 @@ describe("PR store rows", () => {
     expect(store.read(["org:acme"], window).map((n) => n.id).sort()).toEqual(["in", "older-updated"]);
   });
 
-  test("deleteRows drops only a target's rows", () => {
+  test("resetTarget drops only a target's rows, and its coverage", () => {
     const store = openStore(":memory:");
     store.write([rawPR({ id: "a" }), rawPR({ id: "b", repository: inRepo("acme/api") }), rawPR({ id: "c", repository: inRepo("foo/x") })], "2026-10-05T00:00:00Z");
-    store.deleteRows("repo:acme/api");
+    const cov = {
+      coveredFrom: "2026-10-01T00:00:00Z", updatedFrom: "2026-10-01T00:00:00Z", syncedAt: "2026-10-05T00:00:00Z",
+      queryVersion: "abc", fullFetchSeconds: 1,
+    };
+    store.saveCoverage({ target: "org:acme", ...cov });
+    store.saveCoverage({ target: "org:foo", ...cov });
+    store.resetTarget("repo:acme/api");
     expect(store.read(["org:acme", "org:foo"], window).map((n) => n.id).sort()).toEqual(["a", "c"]);
-    store.deleteRows("org:acme");
+    store.resetTarget("org:acme");
     expect(store.read(["org:acme", "org:foo"], window).map((n) => n.id)).toEqual(["c"]);
+    expect(store.coverage("org:acme")).toBeNull();
+    expect(store.coverage("org:foo")).not.toBeNull();
   });
 });
 

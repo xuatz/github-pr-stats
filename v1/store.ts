@@ -60,8 +60,11 @@ export type PRStore = {
   write(nodes: RawPullRequest[], fetchedAt: string): void;
   /** The stored nodes of these targets created by `to`, and created or updated on or after `from`. */
   read(targets: SyncTarget[], window: ReadWindow): RawPullRequest[];
-  /** Delete the rows a target owns (for `--resync`). Coverage is left to saveCoverage(). */
-  deleteRows(target: SyncTarget): void;
+  /**
+   * Forget a target (for a resync): delete the rows it owns and its coverage,
+   * in one transaction, so an interrupted refetch never claims the deleted rows.
+   */
+  resetTarget(target: SyncTarget): void;
   coverage(target: SyncTarget): TargetCoverage | null;
   saveCoverage(c: TargetCoverage): void;
   close(): void;
@@ -82,6 +85,7 @@ CREATE INDEX IF NOT EXISTS prs_owner_repo ON prs (owner, repo);
 CREATE INDEX IF NOT EXISTS prs_author ON prs (author);
 CREATE INDEX IF NOT EXISTS prs_created ON prs (createdAt);
 CREATE INDEX IF NOT EXISTS prs_updated ON prs (updatedAt);
+CREATE INDEX IF NOT EXISTS prs_fetched ON prs (fetchedAt);
 CREATE TABLE IF NOT EXISTS targets (
   target TEXT PRIMARY KEY COLLATE NOCASE,
   coveredFrom TEXT NOT NULL,
@@ -114,7 +118,8 @@ export function openStore(path: string): PRStore {
       });
     }
   });
-  const ownerOf = (t: SyncTarget) => {
+  /** The WHERE clause, and its parameters, for the rows a target owns. */
+  const targetClause = (t: SyncTarget) => {
     const { owner, repo } = parseTarget(t);
     return repo === null ? { sql: "owner = ?", params: [owner] } : { sql: "(owner = ? AND repo = ?)", params: [owner, repo] };
   };
@@ -123,17 +128,18 @@ export function openStore(path: string): PRStore {
     write: (nodes, fetchedAt) => writePage(nodes, fetchedAt),
     read(targets, window) {
       if (!targets.length) return [];
-      const parts = targets.map(ownerOf);
+      const parts = targets.map(targetClause);
       const rows = db.query<{ node: string }, string[]>(
         `SELECT node FROM prs WHERE (${parts.map((p) => p.sql).join(" OR ")})
          AND createdAt <= ? AND (createdAt >= ? OR updatedAt >= ?) ORDER BY createdAt, id`,
       ).all(...parts.flatMap((p) => p.params), window.to, window.from, window.from);
       return rows.map((r) => JSON.parse(r.node) as RawPullRequest);
     },
-    deleteRows(target) {
-      const p = ownerOf(target);
+    resetTarget: db.transaction((target: SyncTarget) => {
+      const p = targetClause(target);
       db.query(`DELETE FROM prs WHERE ${p.sql}`).run(...p.params);
-    },
+      db.query("DELETE FROM targets WHERE target = ?").run(target);
+    }),
     coverage(target) {
       return db.query<TargetCoverage, [string]>("SELECT * FROM targets WHERE target = ?").get(target) ?? null;
     },

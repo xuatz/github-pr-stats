@@ -390,13 +390,13 @@ function peopleSection(r: Report, people: People) {
     `</section>`;
 }
 
-/** The team report; with `people` (the default run, #31) it ends with the People section. */
 /** How fresh the PR store's data was: the oldest last sync among the run's Sync targets. */
 export type RenderOptions = { dataAsOf?: string | null };
 
 const dataAsOfNote = (o: RenderOptions) =>
   o.dataAsOf ? ` Data as of ${esc(o.dataAsOf.slice(0, 16).replace("T", " "))} UTC.` : "";
 
+/** The team report; with `people` (the default run, #31) it ends with the People section. */
 export function renderHtml(r: Report, people?: People, o: RenderOptions = {}): string {
   const scope = r.team ? `team ${esc(r.team.slug)} in ${esc(r.scope)}` : esc(r.scope);
   const sections: [string, string][] = [

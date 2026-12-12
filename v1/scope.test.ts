@@ -1,5 +1,5 @@
 // Consumer: main.ts's chooseScope() (which owners to search), the repo names every
-// output shows, `--repo`/`--exclude-repo`/`--team` checks and the search queries.
+// output shows, `--repo`/`--exclude-repo`/`--team` checks and the local filters on the PR store.
 import { describe, expect, test } from "bun:test";
 import {
   localFilter, needsOrgList, type Owner, repoLabel, resolveRepoRefs, resolveScope, type ScopeInput, scopeLabel,

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { type RawPullRequest, SEARCH_QUERY_VERSION } from "./pr-node.ts";
 import type { SearchWindow, WindowField } from "./search-range.ts";
 import { openStore, type PRStore, type SyncTarget } from "./store.ts";
-import { offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./sync.ts";
+import { longestSyncQuery, offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./sync.ts";
 import { rawPR } from "./test-fixtures.ts";
 
 const window = { from: "2000-01-01T00:00:00Z", to: "2100-01-01T00:00:00Z" };
@@ -163,6 +163,17 @@ describe("resync", () => {
     expect(r.summary).toBe("org:acme: resynced, 1 PRs fetched, covered from 2026-09-01");
   });
 
+  test("an interrupted --resync claims no coverage over the rows it deleted, so the next run refills", async () => {
+    const gh = fakeGitHub(prs());
+    const store = openStore(":memory:");
+    await seed(store, gh);
+    gh.failAfter(0);
+    await expect(syncTarget("org:acme", {
+      store, search: gh.search, now: at("2026-12-12T10:00:00Z"), since: "2026-10-01", resync: true,
+    })).rejects.toThrow("network down");
+    expect(store.coverage("org:acme")).toBeNull();
+  });
+
   test("a target stored with another query version is resynced automatically, saying why and how long it took last time", async () => {
     const gh = fakeGitHub(prs());
     const store = openStore(":memory:");
@@ -224,5 +235,13 @@ describe("offlineWarnings", () => {
     expect(offlineWarnings(store, ["org:acme"], "2026-09-01")).toEqual([
       "org:acme: only covered from 2026-10-01, so PRs from 2026-09-01 are incomplete; run without --offline to backfill",
     ]);
+  });
+});
+
+describe("longestSyncQuery", () => {
+  test("is the length of the backfill's updated: query, which only a long repo: name pushes past 256", () => {
+    const q = "org:acme is:pr created:<2026-09-01T00:00:00Z updated:2026-09-01T00:00:00Z..2026-09-01T00:00:00Z";
+    expect(longestSyncQuery("org:acme", "2026-09-01")).toBe(q.length);
+    expect(longestSyncQuery(`repo:${"o".repeat(39)}/${"r".repeat(100)}`, "2026-09-01")).toBeLessThan(256);
   });
 });

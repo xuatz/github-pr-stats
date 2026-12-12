@@ -1,5 +1,5 @@
-// Consumer: main.ts's searchRange(), which splits a `created:` (or, for --user, `updated:`)
-// search while it has >1000 hits.
+// Consumer: main.ts's sync search and --my-repos discovery, which split a `created:` (or, for the
+// PR store's sync, `updated:`) search while it has >1000 hits.
 import { describe, expect, test } from "bun:test";
 import {
   createdQualifier, dayWindow, forEachPageInRange, MIN_WINDOW_SECONDS, searchAllInRange, type SearchWindow, splitWindow, windowQualifier,

@@ -1,6 +1,6 @@
 // ---------- Scope: which owners' repos a run covers (issue #30) ----------
 // Pure: no I/O. main.ts fetches the user's login and org list, then asks this
-// module which owners to search, how to name repos and which queries to run.
+// module which owners to sync, how to name repos and which stored PRs to keep.
 
 /** An account whose repos are searched: an org (`org:`) or the user's own account (`user:`). */
 export type Owner = { kind: "org" | "user"; login: string };

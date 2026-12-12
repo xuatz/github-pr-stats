@@ -70,7 +70,7 @@ export async function syncTarget(target: SyncTarget, o: SyncOptions): Promise<Sy
     const took = stored.fullFetchSeconds === null ? "" : ` (the last full fetch took about ${duration(stored.fullFetchSeconds)})`;
     log(`${target}: stored with an older version of the search query, so resyncing from ${day(from)}${took}`);
   }
-  if (resync) o.store.deleteRows(target);
+  if (resync) o.store.resetTarget(target);
   const prior = resync ? null : stored;
 
   let fetched = new Set<string>();
@@ -113,6 +113,16 @@ export async function syncTarget(target: SyncTarget, o: SyncOptions): Promise<Sy
       `covered from ${day(coverage.coveredFrom)}`,
   };
 }
+
+/**
+ * The length of the longest query a sync of `target` runs: `created:<T` plus
+ * an `updated:` window. Only a `repo:` target's name can push it toward
+ * GitHub's 256-character limit.
+ */
+export const longestSyncQuery = (target: SyncTarget, since: string) => {
+  const S = `${since}T00:00:00Z`;
+  return `${target} is:pr created:<${S} updated:${S}..${S}`.length;
+};
 
 /**
  * The Sync targets a run brings up to date: one per owner in scope. With
