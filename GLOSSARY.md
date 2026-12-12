@@ -1,6 +1,6 @@
 # GitHub PR Stats
 
-A tool that measures pull-request and code-review health across a GitHub org, computed fresh from GitHub on each run.
+A tool that measures pull-request and code-review health across a GitHub org. Each run syncs recent changes from GitHub into a local **PR store** and computes its report from that.
 
 ## Language
 
@@ -11,6 +11,14 @@ _Avoid_: Dashboard (for anything produced by a run)
 **Dashboard**:
 A hosted, always-on app that people open in a browser to see stats without running anything themselves.
 _Avoid_: Report, page
+
+**PR store**:
+Raw pull-request data fetched from GitHub and kept on disk between runs, updated incrementally on each run. **Reports** are computed from it. It holds PRs, not requests, and is kept, unlike the response cache, which holds raw responses for an hour and is always safe to delete. See `docs/adr/0001-pr-store.md`.
+_Avoid_: Cache, mirror, snapshot, database (for the PR store)
+
+**Sync target**:
+What the **PR store** syncs and tracks coverage for as a unit: a whole org (`org:x`), a user account's repos (`user:x`), or a single repo (`repo:x/y`) when its owner isn't synced as a whole. Filters such as `--team`, `--author` and `--repo` are applied to the store locally, not to the sync.
+_Avoid_: Scope (the scope is which accounts a run reports on; it decides the sync targets)
 
 **Review**:
 A review formally submitted on a pull request by someone other than its author. Comments without a submitted review are informal feedback, not a **Review**.
