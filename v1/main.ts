@@ -1,23 +1,23 @@
 import { parseArgs } from "node:util";
 import { Octokit } from "octokit";
 import {
-  aggregate, approverStats, DEFAULT_RUBBER_STAMP, followOnShare, rubberStampShare, median, type PR, repoHealth, type Review,
+  aggregate, approverStats, DEFAULT_RUBBER_STAMP, followOnShare, rubberStampShare, median, repoHealth,
   rubberStampPRs, type RubberStampThresholds, SIZE_BUCKETS, sizeStats, sortedApprovers,
 } from "./aggregate.ts";
 import { createResponseCache, defaultCacheDir } from "./cache.ts";
 import { renderHtml, renderUserHtml } from "./html.ts";
 import { discoverActiveRepos, type RepoNode, repoListSummary, resolveMyRepos } from "./my-repos.ts";
 import { buildPeople, prsCreatedInRange } from "./people.ts";
+import { pullRequests, type RawPullRequest, SEARCH_QUERY, type SearchResponse, toPR } from "./pr-node.ts";
 import { buildReport } from "./report.ts";
 import {
-  buildSearchBases, needsOrgList, type Owner, type RepoRef, repoLabel, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
+  localFilter, needsOrgList, type Owner, type RepoRef, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
   showsOwner, teamOrg,
 } from "./scope.ts";
-import {
-  createdBeforeQualifier, createdQualifier, dayWindow, searchAllInRange, type SearchWindow, splitWindow,
-  type WindowField, windowQualifier,
-} from "./search-range.ts";
+import { dayWindow, forEachPageInRange, searchAllInRange, type SearchWindow } from "./search-range.ts";
 import { fetchWithRetry } from "./retry.ts";
+import { defaultStorePath, openStore, type SyncTarget } from "./store.ts";
+import { offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./sync.ts";
 import { splitReviewers } from "./team.ts";
 import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
 
@@ -25,8 +25,9 @@ import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type User
  * GitHub PR review stats: who opens PRs and who reviews them.
  *
  * Instead of listing every repo, every PR ever and then one REST call per PR
- * for its reviews (v0), this asks the GraphQL search API for the PRs created
- * in a date window, with their reviews inlined: ~1 request per 50 PRs.
+ * for its reviews (v0), this asks the GraphQL search API for PRs with their
+ * reviews inlined (~1 request per 50 PRs), keeps them in a local PR store
+ * (#33, docs/adr/0001-pr-store.md), and on each run fetches only what changed.
  *
  * Usage:
  *   bun stats --org my-org --team my-team --since 2026-09-01
@@ -86,10 +87,20 @@ Options:
                        responses cached in the last hour (still refreshes
                        the cache)
 
+PR store (raw PRs kept between runs; filters above are applied to it locally):
+  --store <path>       the store file (default: $XDG_DATA_HOME, else
+                       ~/.local/share, then github-pr-stats/store.sqlite)
+  --offline            don't sync: report from what's stored, warning if
+                       the date range isn't covered
+  --resync             delete the stored PRs of the owners (or repos) in
+                       scope and fetch them again
+  Each run first syncs every owner in scope (a repo with --my-repos, unless
+  its owner is synced as a whole): PRs updated since an hour before the last
+  sync, plus anything before the stored range when --since is earlier.
+
 Without --user the output is the team report plus a People section: one row
 per person who authored a PR created in the range or reviewed in the range.
-Reviews on PRs created before --since count there (one extra search for PRs
-created before --since but updated since), never in the team tables.
+Reviews on PRs created before --since count there, never in the team tables.
 
 Token: $GITHUB_TOKEN, else the output of \`gh auth token\`.`;
 
@@ -116,6 +127,9 @@ try {
       "rubber-stamp-min-lines": { type: "string" },
       "rubber-stamp-max-hours": { type: "string" },
       "no-cache": { type: "boolean", default: false },
+      store: { type: "string" },
+      offline: { type: "boolean", default: false },
+      resync: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   }));
@@ -140,6 +154,12 @@ if (args.user !== undefined && (userConflicts.length || !args.user.trim())) {
       ? `--user can't be combined with ${userConflicts.join(", ")}\n`
       : "--user needs a login\n",
   );
+  console.log(HELP);
+  process.exit(1);
+}
+
+if (args.offline && args.resync) {
+  console.error("--offline can't be combined with --resync: a resync fetches from GitHub\n");
   console.log(HELP);
   process.exit(1);
 }
@@ -189,84 +209,9 @@ const cache = createResponseCache({ dir: defaultCacheDir(), read: !args["no-cach
 
 // ---------- data fetching ----------
 
-const SEARCH_QUERY = `
-query ($q: String!, $cursor: String, $first: Int!) {
-  rateLimit { cost remaining resetAt }
-  search(type: ISSUE, query: $q, first: $first, after: $cursor) {
-    issueCount
-    pageInfo { hasNextPage endCursor }
-    nodes {
-      ... on PullRequest {
-        id number title url state createdAt mergedAt
-        additions deletions changedFiles
-        repository { name nameWithOwner }
-        author { login __typename }
-        reviews(first: 100) {
-          totalCount
-          nodes { state submittedAt author { login __typename } }
-        }
-        # Draft-adjusted review timing and the unreviewed-PR split.
-        isDraft
-        mergedBy { login __typename }
-        timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], first: 1) {
-          nodes { ... on ReadyForReviewEvent { createdAt } }
-        }
-        comments(first: 50) { totalCount nodes { author { login __typename } } }
-      }
-    }
-  }
-}`;
-
-// Raw shapes returned by SEARCH_QUERY. Keep these in step with the query.
-
-/** `author { login __typename }`; null when the account has been deleted. */
-type RawActor = { login: string; __typename: string } | null;
-
-type RawReview = {
-  state: Review["state"];
-  submittedAt: string | null;
-  author: RawActor;
-};
-
-type RawPullRequest = {
-  id: string;
-  number: number;
-  title: string;
-  url: string;
-  state: PR["state"];
-  createdAt: string;
-  mergedAt: string | null;
-  repository: { name: string; nameWithOwner: string };
-  author: RawActor;
-  reviews: { totalCount: number; nodes: RawReview[] };
-  // Draft-adjusted review timing and the unreviewed-PR split.
-  isDraft: boolean;
-  mergedBy: RawActor;
-  timelineItems: { nodes: { createdAt: string }[] };
-  comments: { totalCount: number; nodes: { author: RawActor }[] };
-  additions: number;
-  deletions: number;
-  changedFiles: number;
-};
-
-/** A search hit that is not a PullRequest matches no fragment and comes back as `{}`. */
-type RawSearchNode = RawPullRequest | { id?: undefined } | null;
-
-type SearchResponse = {
-  rateLimit: { cost: number; remaining: number; resetAt: string };
-  search: {
-    issueCount: number;
-    pageInfo: { hasNextPage: boolean; endCursor: string | null };
-    nodes: RawSearchNode[];
-  };
-};
-
 let lastRateLimit = null as SearchResponse["rateLimit"] | null;
 /** Set once the scope is known: name repos `owner/name` when it spans several owners. */
 let showOwner = false;
-
-const isBotActor = (a: { login: string; __typename: string } | null) =>
-  !!a && (a.__typename === "Bot" || a.login.endsWith("[bot]"));
 
 /**
  * One page of a search. Retries GitHub's empty "timed out" responses with
@@ -283,84 +228,16 @@ const fetchSearchPage = (q: string, cursor: string | null): Promise<SearchRespon
   );
 
 /**
- * One search query, all pages. Search returns at most 1000 hits per query.
- * Pass `firstPage` if it was already fetched, so it isn't requested again.
+ * The sync's search: a `created:` or `updated:` window, split while it has
+ * >1000 hits, through the response cache, handing over each page of PRs as
+ * it arrives so the store writes it before the next is fetched.
  */
-async function searchPRs(
-  q: string,
-  firstPage?: SearchResponse,
-): Promise<{ total: number; prs: PR[] }> {
-  const prs: PR[] = [];
-  let cursor: string | null = null;
-  let total = 0;
-  let pending = firstPage;
-  do {
-    const res: SearchResponse = pending ?? await fetchSearchPage(q, cursor);
-    pending = undefined;
+const searchPages: PageSearch = (base, window, field, onPage) =>
+  forEachPageInRange<RawPullRequest>(base, window, field, async (q, cursor) => {
+    const res = await fetchSearchPage(q, cursor);
     lastRateLimit = res.rateLimit;
-    total = res.search.issueCount;
-    for (const n of res.search.nodes) {
-      if (!n?.id) continue;
-      prs.push({
-        id: n.id,
-        repo: repoLabel(n.repository, showOwner),
-        number: n.number,
-        title: n.title,
-        url: n.url,
-        author: n.author?.login ?? null,
-        isBot: isBotActor(n.author),
-        state: n.state,
-        createdAt: n.createdAt,
-        mergedAt: n.mergedAt,
-        reviewsTruncated: n.reviews.totalCount > n.reviews.nodes.length,
-        reviews: n.reviews.nodes.map((r) => ({
-          author: r.author?.login ?? null,
-          isBot: isBotActor(r.author),
-          state: r.state,
-          submittedAt: r.submittedAt,
-        })),
-        isDraft: n.isDraft,
-        readyForReviewAt: n.timelineItems.nodes[0]?.createdAt ?? null,
-        mergedBy: n.mergedBy?.login ?? null,
-        commentsTruncated: n.comments.totalCount > n.comments.nodes.length,
-        comments: n.comments.nodes.map((c) => ({
-          author: c.author?.login ?? null,
-          isBot: isBotActor(c.author),
-        })),
-        additions: n.additions,
-        deletions: n.deletions,
-        changedFiles: n.changedFiles,
-      });
-    }
-    cursor = res.search.pageInfo.hasNextPage ? res.search.pageInfo.endCursor : null;
-  } while (cursor);
-  return { total, prs };
-}
-
-/**
- * Search a `created:` (or `updated:`) window, splitting it in half while it
- * has >1000 hits, down to a 1-minute floor.
- * The first page doubles as the count check: it is reused when the window
- * isn't split, and only thrown away when it is.
- */
-async function searchRange(base: string, range: SearchWindow, field: WindowField = "created"): Promise<PR[]> {
-  const q = `${base} ${windowQualifier(field, range)}`;
-  const first = await fetchSearchPage(q, null);
-  lastRateLimit = first.rateLimit;
-  const count = first.search.issueCount;
-  if (count === 0) return [];
-  const halves = count > 1000 ? splitWindow(range) : null;
-  if (halves) {
-    const left = await searchRange(base, halves[0], field);
-    const right = await searchRange(base, halves[1], field);
-    return [...left, ...right];
-  }
-  if (count > 1000) {
-    console.warn(`  ! ${q}: ${count} PRs in a 1-minute window, only the first 1000 are counted`);
-  }
-  console.log(`  ${q} -> ${count} PRs`);
-  return (await searchPRs(q, first)).prs;
-}
+    return { issueCount: res.search.issueCount, ...res.search.pageInfo, nodes: pullRequests(res.search.nodes) };
+  }, onPage, console.log);
 
 // --my-repos discovery (#32): only each hit's repo, 100 per page.
 const REPO_SEARCH_QUERY = `
@@ -405,10 +282,56 @@ async function getTeamMembers(org: string, teamSlug: string): Promise<string[]> 
 const fmtH = (h: number | null) =>
   h === null ? "-" : h < 48 ? `${h.toFixed(1)}h` : `${(h / 24).toFixed(1)}d`;
 
-// ---------- query building ----------
+// ---------- PR store ----------
 
 /** GitHub rejects (or truncates) search queries longer than this. */
 const MAX_QUERY_LENGTH = 256;
+
+const storePath: string = args.store ?? defaultStorePath();
+const offline: boolean = args.offline;
+const resync: boolean = args.resync;
+const store = openStore(storePath);
+
+/** One Sync target's coverage, as `--json` reports it. */
+type StoreTargetInfo = { target: SyncTarget; coveredFrom: string; updatedFrom: string; syncedAt: string };
+
+/**
+ * Bring the run's Sync targets up to date (unless `--offline`), then read
+ * their stored PRs for the range: those created in it, and older ones updated
+ * since `--since` (for people's reviews). `dataAsOf` is the oldest last sync.
+ */
+async function loadFromStore(owners: Owner[], myRepos: RepoRef[] | null) {
+  const targets = syncTargetsFor({ owners, myRepos, store });
+  // Only a repo: target's query names more than an owner; the longest one a sync runs
+  // adds `created:<T` and an `updated:` window to `repo:x/y is:pr`.
+  for (const t of targets.filter((t) => t.startsWith("repo:"))) {
+    const len = `${t} is:pr created:<${since}T00:00:00Z updated:${since}T00:00:00Z..${since}T00:00:00Z`.length;
+    if (len > MAX_QUERY_LENGTH) {
+      console.warn(`  ! ${t}: its sync queries are ${len} chars, over GitHub's ${MAX_QUERY_LENGTH}-char search limit`);
+    }
+  }
+  if (offline) {
+    console.log(`\nOffline: reading the PR store at ${storePath} without syncing`);
+    for (const w of offlineWarnings(store, targets, since)) console.warn(`  ! ${w}`);
+  } else {
+    console.log(`\nSyncing ${targets.length === 1 ? "1 target" : `${targets.length} targets`} into the PR store at ${storePath}`);
+    for (const target of targets) {
+      const r = await syncTarget(target, {
+        store, search: searchPages, now: () => new Date(), since, resync, log: console.log,
+      });
+      console.log(r.summary);
+    }
+  }
+  const coverage = targets.flatMap((t) => store.coverage(t) ?? []);
+  const info: StoreTargetInfo[] = coverage.map(({ target, coveredFrom, updatedFrom, syncedAt }) =>
+    ({ target, coveredFrom, updatedFrom, syncedAt })
+  );
+  const dataAsOf = coverage.length === targets.length && coverage.length
+    ? coverage.map((c) => c.syncedAt).sort()[0]
+    : null;
+  if (dataAsOf) console.log(`Data as of ${dataAsOf.slice(0, 16).replace("T", " ")} UTC`);
+  return { nodes: store.read(targets, dayWindow(since, until)), dataAsOf, storeJson: { targets: info } };
+}
 
 // ---------- scope ----------
 
@@ -473,7 +396,7 @@ async function resolveRunScope(
 
 if (import.meta.main && !args.user) {
   const { data: me } = await octokit.rest.users.getAuthenticated();
-  // Timestamps keep the same length when searchRange splits the window.
+  // The --my-repos discovery searches split this window like the sync does.
   const range = dayWindow(since, until);
   const { owners, repoFilter, excludeRepoFilter } = await resolveRunScope(me.login, range, { myRepos: args["my-repos"], repo: args.repo, excludeRepo: args["exclude-repo"] });
   const scope = scopeLabel(owners);
@@ -491,39 +414,18 @@ if (import.meta.main && !args.user) {
     authorFilter = [...authorFilter, ...teamMembers];
   }
 
-  const bases = buildSearchBases({
-    owners,
+  const filter = localFilter({
     authors: authorFilter,
     repos: repoFilter,
     excludeAuthors: args["exclude-author"],
     excludeRepos: excludeRepoFilter,
   });
-  for (const note of bases.notes) console.log(note);
-  if (bases.queries.length === 0) {
-    console.error("Nothing to search: every --author/--team member or repo is excluded.");
-    process.exit(1);
-  }
-  const dateQualifier = ` ${createdQualifier(range)}`;
-  // The older-PRs search (#31) adds `created:<since` to each base: see fetchOlderPRs().
-  const olderQualifier = ` ${createdBeforeQualifier(since)}`;
-  for (const base of bases.queries) {
-    const len = base.length + dateQualifier.length + olderQualifier.length;
-    if (len > MAX_QUERY_LENGTH) {
-      console.warn(
-        `  ! query is ${len} chars, over GitHub's ${MAX_QUERY_LENGTH}-char search limit; ` +
-          `results may be silently empty or wrong: ${base}`,
-      );
-    }
-  }
+  for (const note of filter.notes) console.log(note);
+  if (filter.empty) exitWithError("Nothing to report: every --author/--team member or repo is excluded.");
 
   const started = Date.now();
-  const byId = new Map<string, PR>();
-  for (const base of bases.queries) {
-    for (const pr of await searchRange(base, range)) byId.set(pr.id, pr);
-  }
-  const olderPRs = await fetchOlderPRs(bases.queries);
-  for (const pr of olderPRs) if (!byId.has(pr.id)) byId.set(pr.id, pr);
-  const allPRs = [...byId.values()];
+  const { nodes, dataAsOf, storeJson } = await loadFromStore(owners, args["my-repos"] ? repoFilter : null);
+  const allPRs = nodes.filter(filter.keep).map((n) => toPR(n, showOwner));
   // The team report counts only PRs created in the range: older PRs feed people's review sections.
   const prs = prsCreatedInRange(allPRs, since, until);
   const { authors, reviewers, pairs } = aggregate(prs, args["include-bots"]);
@@ -531,8 +433,8 @@ if (import.meta.main && !args.user) {
 
   const truncated = prs.filter((p) => p.reviewsTruncated).length;
   console.log(
-    `\nFetched ${prs.length} PRs created in range, plus ${allPRs.length - prs.length} older PRs for the People ` +
-      `section, in ${((Date.now() - started) / 1000).toFixed(1)}s` +
+    `\n${prs.length} PRs created in range, plus ${allPRs.length - prs.length} older PRs for the People ` +
+      `section, ${offline ? "read" : "synced and read"} in ${((Date.now() - started) / 1000).toFixed(1)}s` +
       (truncated ? ` (${truncated} PRs have >100 reviews; extra ones not counted)` : ""),
   );
 
@@ -716,7 +618,7 @@ if (import.meta.main && !args.user) {
       args.json,
       JSON.stringify(
         {
-          scope, owners, since, until, generatedAt: new Date().toISOString(),
+          scope, owners, since, until, generatedAt: new Date().toISOString(), store: storeJson,
           ...(team && { team: args.team, teamMembers, reviewLoad: team.load }),
           authors,
           reviewers: Object.fromEntries(
@@ -760,35 +662,11 @@ if (import.meta.main && !args.user) {
       rubberStamp,
       ...(team && args.team && { team: { slug: args.team, inTeam: team.inTeam } }),
     });
-    await Bun.write(args.html, renderHtml(report, people));
+    await Bun.write(args.html, renderHtml(report, people, { dataAsOf }));
     console.log(`\nWrote ${args.html}`);
   }
 
   printRunSummary();
-}
-
-/**
- * The extra search behind the People section (#31): PRs in the same scope
- * **created before `--since`** but **updated since it**, so reviews submitted
- * in the range on older PRs count toward people's numbers. A PR's last update
- * is never earlier than a review on it, so `updated:>=<since>` finds every PR
- * with a review in the range; `created:<since` skips the PRs the main search
- * already fetched, instead of fetching them twice. The `updated:` window runs
- * to the end of today (UTC), not `--until`, for the same reason, and goes
- * through searchRange()'s splitting and the response cache like `created:`.
- * One search at a time, with a progress line per search.
- */
-async function fetchOlderPRs(bases: string[]): Promise<PR[]> {
-  const updatedRange = dayWindow(since, until > today ? until : today);
-  const before = createdBeforeQualifier(since);
-  const byId = new Map<string, PR>();
-  console.log(`\nFetching older PRs (created before ${since}, updated since) for people's review sections...`);
-  for (const [i, base] of bases.entries()) {
-    console.log(`  [${i + 1}/${bases.length}] ${byId.size} older PRs so far`);
-    for (const pr of await searchRange(`${base} ${before}`, updatedRange, "updated")) byId.set(pr.id, pr);
-  }
-  console.log(`  ${byId.size} older PRs in all`);
-  return [...byId.values()];
 }
 
 /** Cache hits and the last GraphQL rate limit seen, at the end of every run. */
@@ -808,12 +686,10 @@ function printRunSummary() {
 // ---------- --user: personal report (issue #27) ----------
 
 /**
- * Two searches over the same scope: the user's PRs (`author:`, split on
- * `created:` like the team report) and the PRs they reviewed (`reviewed-by:`
- * with `updated:>=<since>`). A PR's last update is never before a review on
- * it, so every review submitted since `since` is on a PR updated since then.
- * The `updated:` window runs to the end of today (UTC) rather than `--until`,
- * for the same reason, and is split by searchRange() exactly like `created:`.
+ * The person's PRs created in the range and their reviews submitted in it,
+ * read from the PR store after syncing the scope, like the team report. A
+ * PR's last update is never before a review on it, so the store's read of PRs
+ * created in the range or updated since `--since` has every such review.
  */
 async function runUserReport(o: {
   login: string; myRepos: boolean; repo: string[]; excludeRepo: string[]; includeBots: boolean; json?: string;
@@ -826,33 +702,17 @@ async function runUserReport(o: {
   console.log(`Hello, ${me.login}. Scope: ${org}, personal report for ${login}, ${since}..${until}`);
   const label = (r: { owner: string; name: string }) => (showsOwner(owners) ? `${r.owner}/${r.name}` : r.name);
 
-  const scope = { owners, repos: repoFilter, excludeAuthors: [], excludeRepos: excludeRepoFilter };
-  const authoredBases = buildSearchBases({ ...scope, authors: [login] });
-  const reviewedBases = buildSearchBases({ ...scope, authors: [] }).queries.map((q) => `${q} reviewed-by:${login}`);
-  for (const note of authoredBases.notes) console.log(note);
-  if (authoredBases.queries.length === 0) {
-    console.error("Nothing to search: every --repo is excluded.");
-    process.exit(1);
-  }
-  const createdRange = dayWindow(since, until);
-  const updatedRange = dayWindow(since, until > today ? until : today);
-  for (const base of [...authoredBases.queries, ...reviewedBases]) {
-    const len = base.length + 1 + createdQualifier(createdRange).length;
-    if (len > MAX_QUERY_LENGTH) {
-      console.warn(`  ! query is ${len} chars, over GitHub's ${MAX_QUERY_LENGTH}-char search limit: ${base}`);
-    }
-  }
+  const filter = localFilter({ authors: [], repos: repoFilter, excludeAuthors: [], excludeRepos: excludeRepoFilter });
+  for (const note of filter.notes) console.log(note);
+  if (filter.empty) exitWithError("Nothing to report: every --repo is excluded.");
 
   const started = Date.now();
-  const byId = new Map<string, PR>();
-  for (const base of authoredBases.queries) {
-    for (const pr of await searchRange(base, createdRange)) byId.set(pr.id, pr);
-  }
-  for (const base of reviewedBases) {
-    for (const pr of await searchRange(base, updatedRange, "updated")) byId.set(pr.id, pr);
-  }
-  const prs = [...byId.values()];
-  console.log(`\nFetched ${prs.length} PRs in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  const { nodes, dataAsOf, storeJson } = await loadFromStore(owners, o.myRepos ? repoFilter : null);
+  const who = login.toLowerCase();
+  const involves = (n: RawPullRequest) =>
+    n.author?.login.toLowerCase() === who || n.reviews.nodes.some((r) => r.author?.login.toLowerCase() === who);
+  const prs = nodes.filter((n) => filter.keep(n) && involves(n)).map((n) => toPR(n, showOwner));
+  console.log(`\n${prs.length} PRs authored or reviewed by ${login}, ${offline ? "read" : "synced and read"} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 
   const report = buildUserReport(prs, {
     login, org, since, until,
@@ -864,11 +724,11 @@ async function runUserReport(o: {
   printUserReport(report);
 
   if (o.json) {
-    await Bun.write(o.json, JSON.stringify(report, null, 2));
+    await Bun.write(o.json, JSON.stringify({ ...report, store: storeJson }, null, 2));
     console.log(`\nWrote ${o.json}`);
   }
   if (o.html) {
-    await Bun.write(o.html, renderUserHtml(report));
+    await Bun.write(o.html, renderUserHtml(report, { dataAsOf }));
     console.log(`\nWrote ${o.html}`);
   }
   printRunSummary();

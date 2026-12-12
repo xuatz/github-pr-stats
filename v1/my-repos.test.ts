@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import {
   activeRepos, discoverActiveRepos, discoveryQueries, type RepoNode, repoListSummary, resolveMyRepos,
 } from "./my-repos.ts";
-import { buildSearchBases, needsOrgList, type Owner, resolveScope, type ScopeInput } from "./scope.ts";
+import { localFilter, needsOrgList, type Owner, resolveScope, type ScopeInput } from "./scope.ts";
 
 const hit = (owner: string, name: string): RepoNode => ({ repository: { name, owner: { login: owner } } });
 const org = (login: string): Owner => ({ kind: "org", login });
@@ -88,14 +88,13 @@ describe("resolveMyRepos", () => {
     expect("error" in r && r.error).toContain("2026-09-01..2026-11-30 within bar,");
   });
 
-  test("one query per repo, as with --repo; --exclude-repo still applies", () => {
+  test("the store is filtered to the active repos, as with --repo; --exclude-repo still applies", () => {
     const r = resolveMyRepos({ active, scopeOwners: [], login: "me", ...range });
     if ("error" in r) throw new Error(r.error);
-    const bases = buildSearchBases({
-      owners: r.owners, authors: [], repos: r.repos, excludeAuthors: [],
-      excludeRepos: [{ owner: "foo", name: "web" }],
-    });
-    expect(bases.queries).toEqual(["repo:acme/api is:pr", "repo:me/dotfiles is:pr"]);
+    const f = localFilter({ authors: [], repos: r.repos, excludeAuthors: [], excludeRepos: [{ owner: "foo", name: "web" }] });
+    const pr = (nameWithOwner: string) => ({ repository: { nameWithOwner }, author: { login: "me" } });
+    expect(["acme/api", "me/dotfiles", "foo/web", "acme/other"].filter((n) => f.keep(pr(n))))
+      .toEqual(["acme/api", "me/dotfiles"]);
   });
 });
 

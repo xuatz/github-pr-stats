@@ -5,7 +5,6 @@ import { aggregate, type PR, type Review } from "./aggregate.ts";
 import { renderHtml } from "./html.ts";
 import { buildPeople, byActivity, involvedUsers, type PersonSummary, prsCreatedInRange } from "./people.ts";
 import { buildReport } from "./report.ts";
-import { createdBeforeQualifier } from "./search-range.ts";
 import { buildUserReport } from "./user-report.ts";
 
 // PRs in the shape searchPRs() builds, as in aggregate.test.ts.
@@ -110,10 +109,6 @@ describe("older PRs", () => {
     expect(aggregate(team, false)).toEqual(aggregate(created, false));
     const strip = (r: ReturnType<typeof buildReport>) => JSON.parse(JSON.stringify(r));
     expect(strip(buildReport(team, reportOpts))).toEqual(strip(buildReport(created, reportOpts)));
-  });
-
-  test("the older-PRs search qualifier starts at --since, UTC", () => {
-    expect(createdBeforeQualifier("2026-11-01")).toBe("created:<2026-11-01T00:00:00Z");
   });
 });
 

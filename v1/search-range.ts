@@ -22,17 +22,10 @@ export const dayWindow = (since: string, until: string): SearchWindow => ({
 export const createdQualifier = (w: SearchWindow) => `created:${w.from}..${w.to}`;
 
 /**
- * `created:<YYYY-MM-DDT00:00:00Z`: PRs created before `--since` (UTC). The
- * full report's older-PRs search (#31) adds it to an `updated:` window, so it
- * skips the PRs the `created:` search already fetched.
- */
-export const createdBeforeQualifier = (since: string) => `created:<${since}T00:00:00Z`;
-
-/**
- * Which PR timestamp a search window ranges over. `updated` serves the
- * `--user` reviewed-by search (`updated:>=<since>`, bounded at the end of
- * today so it can be split). Splitting works the same for both: GitHub treats
- * either as a plain timestamp range.
+ * Which PR timestamp a search window ranges over. `updated` serves the PR
+ * store's incremental sync and its search for older PRs updated since
+ * `--since`. Splitting works the same for both: GitHub treats either as a
+ * plain timestamp range.
  */
 export type WindowField = "created" | "updated";
 
@@ -65,35 +58,49 @@ export type SearchPage<T> = {
 };
 
 /**
- * Every hit of `base` over a `created:` window, all pages, splitting the window
- * in half while it has >1000 hits (search's cap), down to the 1-minute floor.
- * The first page doubles as the count check. I/O comes in through `fetchPage`,
- * so tests can pass a fake; main.ts passes a cached GraphQL search.
+ * Every hit of `base` over a `created:` (or `updated:`) window, all pages,
+ * handed to `onPage` one page at a time, splitting the window in half while it
+ * has >1000 hits (search's cap), down to the 1-minute floor. The first page
+ * doubles as the count check. I/O comes in through `fetchPage`, so tests can
+ * pass a fake; main.ts passes a cached GraphQL search.
  */
+export async function forEachPageInRange<T>(
+  base: string,
+  range: SearchWindow,
+  field: WindowField,
+  fetchPage: (q: string, cursor: string | null) => Promise<SearchPage<T>>,
+  onPage: (nodes: T[]) => void,
+  log: (line: string) => void = () => {},
+): Promise<void> {
+  const q = `${base} ${windowQualifier(field, range)}`;
+  const first = await fetchPage(q, null);
+  if (first.issueCount === 0) return;
+  const halves = first.issueCount > 1000 ? splitWindow(range) : null;
+  if (halves) {
+    await forEachPageInRange(base, halves[0], field, fetchPage, onPage, log);
+    await forEachPageInRange(base, halves[1], field, fetchPage, onPage, log);
+    return;
+  }
+  if (first.issueCount > 1000) {
+    log(`  ! ${q}: ${first.issueCount} PRs in a 1-minute window, only the first 1000 are counted`);
+  }
+  log(`  ${q} -> ${first.issueCount} PRs`);
+  onPage(first.nodes);
+  let page = first;
+  while (page.hasNextPage && page.endCursor) {
+    page = await fetchPage(q, page.endCursor);
+    onPage(page.nodes);
+  }
+}
+
+/** forEachPageInRange() over a `created:` window, collected. */
 export async function searchAllInRange<T>(
   base: string,
   range: SearchWindow,
   fetchPage: (q: string, cursor: string | null) => Promise<SearchPage<T>>,
   log: (line: string) => void = () => {},
 ): Promise<T[]> {
-  const q = `${base} ${createdQualifier(range)}`;
-  const first = await fetchPage(q, null);
-  if (first.issueCount === 0) return [];
-  const halves = first.issueCount > 1000 ? splitWindow(range) : null;
-  if (halves) {
-    const left = await searchAllInRange(base, halves[0], fetchPage, log);
-    const right = await searchAllInRange(base, halves[1], fetchPage, log);
-    return [...left, ...right];
-  }
-  if (first.issueCount > 1000) {
-    log(`  ! ${q}: ${first.issueCount} PRs in a 1-minute window, only the first 1000 are counted`);
-  }
-  log(`  ${q} -> ${first.issueCount} PRs`);
-  const nodes = [...first.nodes];
-  let page = first;
-  while (page.hasNextPage && page.endCursor) {
-    page = await fetchPage(q, page.endCursor);
-    nodes.push(...page.nodes);
-  }
+  const nodes: T[] = [];
+  await forEachPageInRange(base, range, "created", fetchPage, (page) => nodes.push(...page), log);
   return nodes;
 }

@@ -391,7 +391,13 @@ function peopleSection(r: Report, people: People) {
 }
 
 /** The team report; with `people` (the default run, #31) it ends with the People section. */
-export function renderHtml(r: Report, people?: People): string {
+/** How fresh the PR store's data was: the oldest last sync among the run's Sync targets. */
+export type RenderOptions = { dataAsOf?: string | null };
+
+const dataAsOfNote = (o: RenderOptions) =>
+  o.dataAsOf ? ` Data as of ${esc(o.dataAsOf.slice(0, 16).replace("T", " "))} UTC.` : "";
+
+export function renderHtml(r: Report, people?: People, o: RenderOptions = {}): string {
   const scope = r.team ? `team ${esc(r.team.slug)} in ${esc(r.scope)}` : esc(r.scope);
   const sections: [string, string][] = [
     ["headline", "Headline"], ["trends", "Weekly trends"], ["timing", "Review timing"], ["load", "Review load"],
@@ -404,7 +410,7 @@ export function renderHtml(r: Report, people?: People): string {
 <style>${CSS}</style></head>
 <body><main>
 <header><h1>PR review report</h1>
-<p class="muted">PRs by ${scope}, created ${esc(r.since)} to ${esc(r.until)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.now.toISOString().slice(0, 16).replace("T", " "))} UTC.
+<p class="muted">PRs by ${scope}, created ${esc(r.since)} to ${esc(r.until)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.now.toISOString().slice(0, 16).replace("T", " "))} UTC.${dataAsOfNote(o)}
 A <em>review</em> is a review formally submitted by someone other than the PR's author; time to first review starts when a PR is ready for review.</p>
 <nav>${sections.map(([id, name]) => `<a href="#${id}">${name}</a>`).join("")}</nav></header>
 ${headline(r)}
@@ -510,14 +516,14 @@ function userReviews(r: UserReport, style: PersonStyle) {
 const personSections = (r: UserReport, style: PersonStyle) => userAuthored(r, style) + userReviews(r, style);
 
 /** The `--user` personal report as one self-contained page, in the same style as `renderHtml`. */
-export function renderUserHtml(r: UserReport): string {
+export function renderUserHtml(r: UserReport, o: RenderOptions = {}): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PR report for ${esc(r.login)}, ${esc(r.since)} to ${esc(r.until)}</title>
 <style>${CSS}</style></head>
 <body><main>
 <header><h1>PR report for ${esc(r.login)}</h1>
-<p class="muted">${esc(r.since)} to ${esc(r.until)}, ${esc(r.scope)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.generatedAt.slice(0, 16).replace("T", " "))} UTC.
+<p class="muted">${esc(r.since)} to ${esc(r.until)}, ${esc(r.scope)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.generatedAt.slice(0, 16).replace("T", " "))} UTC.${dataAsOfNote(o)}
 A <em>review</em> is a review formally submitted by someone other than the PR's author.</p>
 <nav><a href="#authored">PRs created in range</a><a href="#reviews">Reviews submitted in range</a></nav></header>
 ${personSections(r, "full")}

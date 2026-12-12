@@ -2,7 +2,7 @@
 // search while it has >1000 hits.
 import { describe, expect, test } from "bun:test";
 import {
-  createdQualifier, dayWindow, MIN_WINDOW_SECONDS, searchAllInRange, type SearchWindow, splitWindow, windowQualifier,
+  createdQualifier, dayWindow, forEachPageInRange, MIN_WINDOW_SECONDS, searchAllInRange, type SearchWindow, splitWindow, windowQualifier,
 } from "./search-range.ts";
 
 const seconds = (w: SearchWindow) => (Date.parse(w.to) - Date.parse(w.from)) / 1000 + 1;
@@ -107,5 +107,21 @@ describe("searchAllInRange", () => {
     });
     expect(nodes).toEqual(["a", "b"]);
     expect(calls.length).toBe(4); // whole window, left page 1 + 2, right (empty)
+  });
+});
+
+describe("forEachPageInRange", () => {
+  test("hands over each page as it arrives, over an updated: window", async () => {
+    const w = dayWindow("2026-10-01", "2026-10-01");
+    const queries: string[] = [];
+    const pages: string[][] = [];
+    await forEachPageInRange<string>("org:acme is:pr", w, "updated", async (q, cursor) => {
+      queries.push(q);
+      return cursor
+        ? { issueCount: 3, hasNextPage: false, endCursor: null, nodes: ["c"] }
+        : { issueCount: 3, hasNextPage: true, endCursor: "c1", nodes: ["a", "b"] };
+    }, (nodes) => pages.push(nodes));
+    expect(pages).toEqual([["a", "b"], ["c"]]);
+    expect(queries[0]).toBe(`org:acme is:pr updated:${w.from}..${w.to}`);
   });
 });

@@ -172,59 +172,43 @@ export function teamOrg(owners: Owner[]): { org: string } | { error: string } {
   return { error: `--team needs exactly one org, but the scope has ${owners.length} owners: ${scopeLabel(owners)}` };
 }
 
-const ownerQualifier = (o: Owner) => `${o.kind}:${o.login}`;
 const repoKey = (r: RepoRef) => `${r.owner}/${r.name}`.toLowerCase();
 
+/** What localFilter() looks at in a stored PR node. */
+export type FilterablePR = { repository: { nameWithOwner: string }; author: { login: string } | null };
+
 /**
- * The search queries to run, without the `created:` range.
- *
- * One query per owner (or per `--repo`), times one per author when there is an
- * author list. Exclusions that name something we'd search for one query each
- * (an `--author`/team member, a `--repo`) drop it from that list, so no query is
- * spent on it. The rest become `-author:`/`-repo:` qualifiers, so excluded PRs
- * aren't fetched at all; a `-repo:` goes only into its owner's query. Logins and
- * repo names are matched case-insensitively, as GitHub does.
+ * `--author`/`--team`, `--repo`, `--exclude-author` and `--exclude-repo`,
+ * applied to the PR store locally (#33), keeping the PRs the old search
+ * qualifiers fetched. Exclusions that name a listed author or repo drop it
+ * from the list (with a note); `empty` means every listed one is excluded, so
+ * there is nothing to report. Logins and repos match case-insensitively, as
+ * on GitHub. A PR whose author was deleted passes unless there is an author list.
  */
-export function buildSearchBases(opts: {
-  owners: Owner[];
+export function localFilter(opts: {
   authors: string[];
   repos: RepoRef[];
   excludeAuthors: string[];
   excludeRepos: RepoRef[];
-}): { queries: string[]; notes: string[] } {
+}): { keep: (pr: FilterablePR) => boolean; notes: string[]; empty: boolean } {
   const notes: string[] = [];
   const exAuthors = new Set(opts.excludeAuthors.map((a) => a.toLowerCase()));
   const exRepos = new Set(opts.excludeRepos.map(repoKey));
-  const uniqRepos = [...new Map(opts.repos.map((r) => [repoKey(r), r])).values()];
-  const allAuthors = uniqCI(opts.authors);
-
-  const authors = allAuthors.filter((a) => !exAuthors.has(a.toLowerCase()));
-  const repos = uniqRepos.filter((r) => !exRepos.has(repoKey(r)));
-  if (opts.authors.length && exAuthors.size) {
-    notes.push(`Excluded ${allAuthors.length - authors.length} of ${allAuthors.length} authors from the author list`);
+  const allAuthors = new Set(opts.authors.map((a) => a.toLowerCase()));
+  const allRepos = new Set(opts.repos.map(repoKey));
+  const authors = new Set([...allAuthors].filter((a) => !exAuthors.has(a)));
+  const repos = new Set([...allRepos].filter((r) => !exRepos.has(r)));
+  if (allAuthors.size && exAuthors.size) {
+    notes.push(`Excluded ${allAuthors.size - authors.size} of ${allAuthors.size} authors from the author list`);
   }
-  if (opts.repos.length && exRepos.size) {
-    notes.push(`Excluded ${uniqRepos.length - repos.length} of ${uniqRepos.length} repos from the repo list`);
+  if (allRepos.size && exRepos.size) {
+    notes.push(`Excluded ${allRepos.size - repos.size} of ${allRepos.size} repos from the repo list`);
   }
-  if ((opts.authors.length && !authors.length) || (opts.repos.length && !repos.length)) {
-    return { queries: [], notes };
-  }
-
-  // With an author list each query already names one author, so -author: adds nothing.
-  const negAuthors = authors.length ? [] : [...exAuthors].map((a) => `-author:${a}`);
-  // With a repo list each query already names one repo, so -repo: adds nothing.
-  const ownerNegRepos = (o: Owner) =>
-    opts.excludeRepos
-      .filter((r) => r.owner.toLowerCase() === o.login.toLowerCase())
-      .map((r) => `-repo:${r.owner}/${r.name}`);
-  const scopes = repos.length
-    ? repos.map((r) => ({ scope: `repo:${r.owner}/${r.name}`, negRepos: [] as string[] }))
-    : opts.owners.map((o) => ({ scope: ownerQualifier(o), negRepos: uniqCI(ownerNegRepos(o)) }));
-  const authorScopes = authors.length ? authors.map((a) => `author:${a}`) : [""];
-  const queries = scopes.flatMap(({ scope, negRepos }) =>
-    authorScopes.map((author) =>
-      [scope, "is:pr", author, ...negAuthors, ...negRepos].join(" ").trim().replace(/\s+/g, " ")
-    )
-  );
-  return { queries, notes };
+  const keep = (pr: FilterablePR) => {
+    const author = pr.author?.login.toLowerCase();
+    const repo = pr.repository.nameWithOwner.toLowerCase();
+    if (allAuthors.size ? !author || !authors.has(author) : author !== undefined && exAuthors.has(author)) return false;
+    return allRepos.size ? repos.has(repo) : !exRepos.has(repo);
+  };
+  return { keep, notes, empty: (allAuthors.size > 0 && !authors.size) || (allRepos.size > 0 && !repos.size) };
 }

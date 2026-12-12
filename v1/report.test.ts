@@ -223,6 +223,17 @@ describe("rubber-stamp approvals in the report", () => {
   });
 });
 
+describe("freshness", () => {
+  test("the HTML header says how fresh the PR store's data is", () => {
+    const opts = {
+      scope: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
+      now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
+    };
+    expect(renderHtml(buildReport([], opts), undefined, { dataAsOf: "2026-12-09T23:05:00Z" }))
+      .toContain("Data as of 2026-12-09 23:05 UTC.");
+  });
+});
+
 describe("approvers (possible rubber stamps, leading, follow-on) in the report", () => {
   const opts = {
     scope: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
