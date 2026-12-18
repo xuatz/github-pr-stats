@@ -16,7 +16,7 @@ import {
 } from "./scope.ts";
 import { dayWindow, forEachPageInRange, searchAllInRange, type SearchWindow } from "./search-range.ts";
 import { fetchWithRetry } from "./retry.ts";
-import { defaultStorePath, openStore, type TargetCoverage } from "./store.ts";
+import { defaultStorePath, oldestSync, openStore, type TargetCoverage } from "./store.ts";
 import { longestSyncQuery, offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./sync.ts";
 import { splitReviewers } from "./team.ts";
 import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
@@ -326,9 +326,7 @@ async function loadFromStore(owners: Owner[], myRepos: RepoRef[] | null) {
   const info: StoreTargetInfo[] = coverage.map(({ target, coveredFrom, updatedFrom, syncedAt }) =>
     ({ target, coveredFrom, updatedFrom, syncedAt })
   );
-  const dataAsOf = coverage.length === targets.length && coverage.length
-    ? coverage.map((c) => c.syncedAt).sort()[0]
-    : null;
+  const dataAsOf = oldestSync(targets.map((t) => store.coverage(t)));
   if (dataAsOf) console.log(`Data as of ${dataAsOf.slice(0, 16).replace("T", " ")} UTC`);
   return { nodes: store.read(targets, dayWindow(since, until)), dataAsOf, storeJson: { targets: info } };
 }

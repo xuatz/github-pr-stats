@@ -5,7 +5,7 @@
 // `countedPRs`, `waitStart`, `classifyApprovals`), never re-derived.
 
 import {
-  classifyApprovals, countedPRs, DEFAULT_RUBBER_STAMP, finalPRSize, firstApproval, hours, hoursToFirstReview,
+  type ApprovalKind, classifyApprovals, countedPRs, DEFAULT_RUBBER_STAMP, finalPRSize, firstApproval, hours, hoursToFirstReview,
   isReview, isRubberStamp, median, type PR, type Review, type RubberStampThresholds, waitStart,
 } from "./aggregate.ts";
 import { dayWindow } from "./search-range.ts";
@@ -52,6 +52,12 @@ export type ReviewedPR = {
    */
   turnaroundHours: number | null;
   startEvent: StartEvent | null;
+  /**
+   * What the user's approval on this PR was, if they gave it in the range:
+   * a possible **Rubber-stamp approval**, a **Leading approval** or a
+   * **Follow-on approval**. Null when they didn't approve it in the range.
+   */
+  approval: ApprovalKind | null;
 };
 
 export type ReviewStateCounts = {
@@ -147,8 +153,10 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
       else if (r.state === "COMMENTED") byState.commented++;
       else if (r.state === "DISMISSED") byState.dismissed++;
     }
+    let approvalKind: ApprovalKind | null = null;
     for (const { approval, kind } of classifyApprovals(pr, includeBots, rubberStamp)) {
       if (!isUser(approval.author) || !inRange(approval.submittedAt!)) continue;
+      approvalKind = kind;
       if (kind === "rubber-stamp") rubberStampApprovals++;
       else if (kind === "leading") leadingApprovals++;
       else followOnApprovals++;
@@ -163,6 +171,7 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
       firstReviewAt: firstAt,
       turnaroundHours: counts ? hours(start, firstAt) : null,
       startEvent: counts ? (start === pr.createdAt ? "created" : "ready for review") : null,
+      approval: approvalKind,
     });
   }
   reviewedPRs.sort((x, y) => byTime(x.firstReviewAt, y.firstReviewAt));

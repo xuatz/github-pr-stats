@@ -52,6 +52,12 @@ export type TargetCoverage = {
 export const isCovered = (c: TargetCoverage | null, since: string) =>
   !!c && since >= c.coveredFrom && since >= c.updatedFrom;
 
+/** "Data as of": the oldest last sync of these targets, or null if any of them (or all, being none) was never synced. */
+export function oldestSync(coverage: (TargetCoverage | null)[]): string | null {
+  const known = coverage.filter((c): c is TargetCoverage => !!c);
+  return known.length === coverage.length && known.length ? known.map((c) => c.syncedAt).sort()[0] : null;
+}
+
 /** A report's window: PRs created in it, or created before it and updated in it. */
 export type ReadWindow = { from: string; to: string };
 
@@ -66,6 +72,8 @@ export type PRStore = {
    */
   resetTarget(target: SyncTarget): void;
   coverage(target: SyncTarget): TargetCoverage | null;
+  /** Every target that has finished a sync, by name. */
+  targets(): TargetCoverage[];
   saveCoverage(c: TargetCoverage): void;
   close(): void;
 };
@@ -142,6 +150,9 @@ export function openStore(path: string): PRStore {
     }),
     coverage(target) {
       return db.query<TargetCoverage, [string]>("SELECT * FROM targets WHERE target = ?").get(target) ?? null;
+    },
+    targets() {
+      return db.query<TargetCoverage, []>("SELECT * FROM targets ORDER BY target").all();
     },
     saveCoverage(c) {
       db.query(

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "stats": "bun main.ts",
+    "serve": "bun serve.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
