@@ -93,7 +93,8 @@ PR store (raw PRs kept between runs; filters above are applied to it locally):
   --offline            don't sync: report from what's stored, warning if
                        the date range isn't covered
   --resync             delete the stored PRs of the owners (or repos) in
-                       scope and fetch them again
+                       scope and fetch them again from GitHub (as
+                       --no-cache does, skipping cached responses)
   Each run first syncs every owner in scope (a repo with --my-repos, unless
   its owner is synced as a whole): PRs updated since an hour before the last
   sync, plus anything before the stored range when --since is earlier.
@@ -205,7 +206,8 @@ async function getToken(): Promise<string> {
 const octokit = new Octokit({ auth: await getToken() });
 
 // Raw responses from the last hour, keyed by request (never the token).
-const cache = createResponseCache({ dir: defaultCacheDir(), read: !args["no-cache"] });
+// --resync fetches from GitHub like --no-cache: replaying the pages it is meant to repair would repair nothing.
+const cache = createResponseCache({ dir: defaultCacheDir(), read: !args["no-cache"] && !args.resync });
 
 // ---------- data fetching ----------
 

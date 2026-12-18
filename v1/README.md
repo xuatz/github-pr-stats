@@ -101,7 +101,7 @@ Runs read from a local **PR store**: raw PRs fetched from GitHub and kept betwee
 Each run prints a line per target, such as `org:my-org: 37 PRs updated since 2026-12-11 08:14, covered from 2026-09-13`, then `Data as of <last sync>`. The HTML report's header says the same, and `--json` gets `store: { targets: [{ target, coveredFrom, updatedFrom, syncedAt }] }`, with UTC timestamps.
 
 - `--offline` skips the sync and reports from what's stored, warning about each target that was never synced, doesn't cover `--since`, or was stored with an older query.
-- `--resync` deletes the stored PRs of the targets in scope and fetches them again from where their coverage starts. Otherwise a PR deleted on GitHub, or moved to another owner, stays in the store as it was.
+- `--resync` deletes the stored PRs of the targets in scope and fetches them again from where their coverage starts. Like `--no-cache`, it skips cached responses, so it really asks GitHub again. Otherwise a PR deleted on GitHub, or moved to another owner, stays in the store as it was.
 
 ### Response cache
 
