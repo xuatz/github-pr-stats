@@ -52,6 +52,12 @@ export type TargetCoverage = {
 export const isCovered = (c: TargetCoverage | null, since: string) =>
   !!c && since >= c.coveredFrom && since >= c.updatedFrom;
 
+/** "Data as of": the oldest last sync of these targets, or null if any of them (or all, being none) was never synced. */
+export function oldestSync(coverage: (TargetCoverage | null)[]): string | null {
+  const known = coverage.filter((c): c is TargetCoverage => !!c);
+  return known.length === coverage.length && known.length ? known.map((c) => c.syncedAt).sort()[0] : null;
+}
+
 /** A report's window: PRs created in it, or created before it and updated in it. */
 export type ReadWindow = { from: string; to: string };
 
