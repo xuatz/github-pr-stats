@@ -66,6 +66,8 @@ export type PRStore = {
    */
   resetTarget(target: SyncTarget): void;
   coverage(target: SyncTarget): TargetCoverage | null;
+  /** Every target that has finished a sync, by name. */
+  targets(): TargetCoverage[];
   saveCoverage(c: TargetCoverage): void;
   close(): void;
 };
@@ -142,6 +144,9 @@ export function openStore(path: string): PRStore {
     }),
     coverage(target) {
       return db.query<TargetCoverage, [string]>("SELECT * FROM targets WHERE target = ?").get(target) ?? null;
+    },
+    targets() {
+      return db.query<TargetCoverage, []>("SELECT * FROM targets ORDER BY target").all();
     },
     saveCoverage(c) {
       db.query(

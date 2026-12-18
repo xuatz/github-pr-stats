@@ -140,18 +140,26 @@ export function syncTargetsFor(o: { owners: Owner[]; myRepos: RepoRef[] | null; 
   return [...targets.values()];
 }
 
-/** `--offline`: why each target's stored data may not answer a report from `since` (YYYY-MM-DD). */
-export function offlineWarnings(store: PRStore, targets: SyncTarget[], since: string): string[] {
+/**
+ * `--offline` and the Report server: why each target's stored data may not
+ * answer a report from `since` (YYYY-MM-DD). `fix` says what to run instead.
+ */
+export function offlineWarnings(
+  store: PRStore,
+  targets: SyncTarget[],
+  since: string,
+  fix: (t: SyncTarget) => string = () => "run without --offline",
+): string[] {
   const S = `${since}T00:00:00Z`;
   return targets.flatMap((t) => {
     const c = store.coverage(t);
-    if (!c) return [`${t}: never synced; run without --offline to fetch it`];
+    if (!c) return [`${t}: never synced; ${fix(t)} to fetch it`];
     if (c.queryVersion !== SEARCH_QUERY_VERSION) {
-      return [`${t}: stored with an older version of the search query; run without --offline to resync`];
+      return [`${t}: stored with an older version of the search query; ${fix(t)} to resync`];
     }
     if (!isCovered(c, S)) {
       const from = c.coveredFrom > c.updatedFrom ? c.coveredFrom : c.updatedFrom;
-      return [`${t}: only covered from ${day(from)}, so PRs from ${since} are incomplete; run without --offline to backfill`];
+      return [`${t}: only covered from ${day(from)}, so PRs from ${since} are incomplete; ${fix(t)} to backfill`];
     }
     return [];
   });

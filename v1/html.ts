@@ -1,7 +1,9 @@
 // ---------- HTML report rendering (issue #10) ----------
 // Turns buildReport()'s data into one self-contained page: no scripts, fonts
 // or external data, charts as inline SVG. Every user-controlled string
-// (logins, titles, repo names, org/team) goes through esc().
+// (logins, titles, repo names, org/team) goes through esc(). The Report server
+// (#34, serve.ts) renders the same pages with `served` links, a filter form
+// and a small table-sorting script.
 
 import { followOnShare, median, rubberStampShare, SIZE_BUCKETS, sortedApprovers } from "./aggregate.ts";
 import type { People } from "./people.ts";
@@ -186,12 +188,12 @@ function timing(r: Report) {
     `</section>`;
 }
 
-function load(r: Report) {
+function load(r: Report, o: RenderOptions) {
   const { reviewers, cumulative, total } = r.load;
   const max = reviewers[0]?.prs ?? 0;
   const team = r.team;
   const rows = reviewers.map((rv, i) => [
-    esc(rv.login),
+    who(rv.login, o),
     ...(team ? [team.inTeam[rv.login] ? "in-team" : "external"] : []),
     `<span class="bar" style="--w:${max ? ((rv.prs / max) * 100).toFixed(1) : 0}%"></span>${rv.prs}`,
     pct(rv.prs / total),
@@ -251,11 +253,11 @@ function pairings(r: Report) {
     `</section>`;
 }
 
-function repos(r: Report) {
+function repos(r: Report, o: RenderOptions) {
   const rows = Object.entries(r.repos)
     .sort(([, x], [, y]) => y.flags.length - x.flags.length || y.prs - x.prs)
     .map(([repo, h]) => [
-      esc(repo), String(h.prs), String(h.merged),
+      o.served ? `<a href="${esc(o.served.repoHref(repo))}">${esc(repo)}</a>` : esc(repo), String(h.prs), String(h.merged),
       h.merged ? `${pct(h.mergedUnreviewed / h.merged)} (${h.mergedUnreviewed})` : "–",
       String(Object.keys(h.reviewers).length),
       h.topReviewer ? `${esc(h.topReviewer.login)} (${pct(h.topReviewer.share)})` : "–",
@@ -277,11 +279,11 @@ function repos(r: Report) {
     `</section>`;
 }
 
-function approvals(r: Report) {
+function approvals(r: Report, o: RenderOptions) {
   const team = r.team;
   const { minLines, maxHours } = r.rubberStamp;
   const rows = sortedApprovers(r.approvers).map(([login, s]) => [
-    esc(login),
+    who(login, o),
     ...(team ? [team.inTeam[login] ? "in-team" : "external"] : []),
     String(s.approvals), String(s.rubberStamps), pct(rubberStampShare(s)),
     String(s.leading), String(s.followOn), pct(followOnShare(s)),
@@ -302,10 +304,10 @@ function approvals(r: Report) {
     `</section>`;
 }
 
-function stale(r: Report) {
+function stale(r: Report, o: RenderOptions) {
   const rows = r.stale.map((p) => [
     `<a href="${esc(p.url)}">${esc(p.repo)}#${p.number}</a>`,
-    esc(p.title), esc(p.author), `${p.ageDays}d`, p.isDraft ? "draft" : "ready",
+    esc(p.title), who(p.author, o), `${p.ageDays}d`, p.isDraft ? "draft" : "ready",
     p.reviewed ? "yes" : "no",
   ]);
   return `<section id="stale"><h2>Open PRs older than ${STALE_OPEN_DAYS / 7} weeks</h2>` +
@@ -354,6 +356,49 @@ sup{font-size:.65em;margin-left:1px}
 .person h3{font-size:.95rem;margin:12px 0 4px}.person p{margin:4px 0}
 `;
 
+/** Extra CSS for served pages: sortable table headers. */
+const SERVED_CSS = `
+thead th{cursor:pointer;user-select:none}thead th[data-dir=asc]::after{content:" ▲"}thead th[data-dir=desc]::after{content:" ▼"}
+.heatmap thead th{cursor:default}
+form.filters{background:var(--surface);border-radius:8px;padding:12px;margin:12px 0;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:end}
+form.filters label{display:flex;flex-direction:column;font-size:.85rem;color:var(--muted)}
+form.filters fieldset{border:0;margin:0;padding:0;font-size:.85rem}form.filters fieldset label{display:inline;color:var(--fg);margin-right:12px}
+form.filters input[type=text],form.filters input[type=date]{font:inherit;padding:2px 6px}
+.warn{border-left:3px solid var(--s2);padding:4px 12px;background:var(--surface)}
+`;
+
+/**
+ * Click a table header to sort its rows, again to reverse. Durations (`1.5h`,
+ * `2.0d`), percentages and counts sort as numbers; `–` and empty cells go last.
+ */
+const SORT_SCRIPT = `document.addEventListener("click", (e) => {
+  const th = e.target.closest && e.target.closest("thead th");
+  const table = th && th.closest("table");
+  if (!table || table.classList.contains("heatmap")) return;
+  const i = [...th.parentNode.children].indexOf(th);
+  const dir = th.dataset.dir === "asc" ? "desc" : "asc";
+  for (const h of th.parentNode.children) delete h.dataset.dir;
+  th.dataset.dir = dir;
+  const key = (c) => {
+    const t = c ? c.textContent.trim() : "";
+    if (t === "" || t === "–") return null;
+    const m = t.match(/^(-?\\d+(?:\\.\\d+)?)(h|d)?/);
+    return m ? parseFloat(m[1]) * (m[2] === "d" ? 24 : 1) : t.toLowerCase();
+  };
+  const body = table.tBodies[0];
+  const rows = [...body.rows].sort((a, b) => {
+    const x = key(a.cells[i]), y = key(b.cells[i]);
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+    const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+    return dir === "asc" ? c : -c;
+  });
+  body.append(...rows);
+});`;
+
+/** A login, linked to the person's page on served pages. */
+const who = (login: string, o: RenderOptions) =>
+  o.served ? `<a href="${esc(o.served.personHref(login))}">${esc(login)}</a>` : esc(login);
+
 /** The anchor of one person's section in the People section. */
 const personId = (login: string) => `p-${login.toLowerCase()}`;
 
@@ -363,14 +408,14 @@ const personId = (login: string) => `p-${login.toLowerCase()}`;
  * that `renderUserHtml` repeats per section are said once here, so the page
  * stays reasonable at ~250 people.
  */
-function peopleSection(r: Report, people: People) {
+function peopleSection(r: Report, people: People, o: RenderOptions) {
   const rows = people.summary.map((p) => [
-    `<a href="#${esc(encodeURIComponent(personId(p.login)))}">${esc(p.login)}</a>`,
+    o.served ? who(p.login, o) : `<a href="#${esc(encodeURIComponent(personId(p.login)))}">${esc(p.login)}</a>`,
     String(p.authored), String(p.merged), fmtH(p.medianHoursToFirstReview), String(p.prsReviewed),
     String(p.approved), String(p.rubberStamps), String(p.changesRequested), String(p.commented),
     fmtH(p.medianTurnaroundHours),
   ]);
-  const sections = people.summary.map((p) => {
+  const sections = o.served ? "" : people.summary.map((p) => {
     const u = people.users[p.login];
     return `<details class="person" id="${esc(personId(p.login))}"><summary><strong>${esc(p.login)}</strong> · ` +
       `${p.authored} authored, ${p.prsReviewed} reviewed</summary>${personSections(u, "compact")}</details>`;
@@ -385,13 +430,33 @@ function peopleSection(r: Report, people: People) {
     (rows.length
       ? table(["Person", "Authored", "Merged", "Median 1st review", "PRs reviewed", "Approved", "Rubber stamps",
         "Changes req.", "Commented", "Median turnaround"], rows, [1, 2, 3, 4, 5, 6, 7, 8, 9]) +
-        `<h3>Each person</h3><p class="muted">Click a name to expand.</p>${sections}`
+        (o.served
+          ? `<p class="muted">Click a name for their page.</p>`
+          : `<h3>Each person</h3><p class="muted">Click a name to expand.</p>${sections}`)
       : `<p>No matching activity.</p>`) +
     `</section>`;
 }
 
-/** How fresh the PR store's data was: the oldest last sync among the run's Sync targets. */
-export type RenderOptions = { dataAsOf?: string | null };
+/** What the Report server adds to a page; leave it out for a static `--html` file. */
+export type Served = {
+  /** HTML shown under the page header: the filter form and any coverage warnings. */
+  top: string;
+  /** The overview with the same filters. */
+  overviewHref: string;
+  personHref(login: string): string;
+  /** A repo as the report names it (`name`, or `owner/name` for several owners). */
+  repoHref(repo: string): string;
+};
+
+export type RenderOptions = {
+  /** How fresh the PR store's data was: the oldest last sync among the run's Sync targets. */
+  dataAsOf?: string | null;
+  served?: Served;
+};
+
+/** The head's styles, and the served extras before </main>. */
+const servedStyle = (o: RenderOptions) => (o.served ? `<style>${SERVED_CSS}</style>` : "");
+const servedTail = (o: RenderOptions) => (o.served ? `<script>${SORT_SCRIPT}</script>` : "");
 
 const dataAsOfNote = (o: RenderOptions) =>
   o.dataAsOf ? ` Data as of ${esc(o.dataAsOf.slice(0, 16).replace("T", " "))} UTC.` : "";
@@ -407,22 +472,23 @@ export function renderHtml(r: Report, people?: People, o: RenderOptions = {}): s
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PR review report: ${scope}, ${esc(r.since)} to ${esc(r.until)}</title>
-<style>${CSS}</style></head>
+<style>${CSS}</style>${servedStyle(o)}</head>
 <body><main>
 <header><h1>PR review report</h1>
 <p class="muted">PRs by ${scope}, created ${esc(r.since)} to ${esc(r.until)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.now.toISOString().slice(0, 16).replace("T", " "))} UTC.${dataAsOfNote(o)}
 A <em>review</em> is a review formally submitted by someone other than the PR's author; time to first review starts when a PR is ready for review.</p>
 <nav>${sections.map(([id, name]) => `<a href="#${id}">${name}</a>`).join("")}</nav></header>
+${o.served?.top ?? ""}
 ${headline(r)}
 ${trends(r)}
 ${timing(r)}
-${load(r)}
+${load(r, o)}
 ${pairings(r)}
-${repos(r)}
-${approvals(r)}
-${stale(r)}
-${people ? peopleSection(r, people) : ""}
-</main></body></html>
+${repos(r, o)}
+${approvals(r, o)}
+${stale(r, o)}
+${people ? peopleSection(r, people, o) : ""}
+</main>${servedTail(o)}</body></html>
 `;
 }
 
@@ -475,7 +541,7 @@ function userAuthored(r: UserReport, style: PersonStyle) {
     : `<h3>PRs created in range</h3>${body}`;
 }
 
-function userReviews(r: UserReport, style: PersonStyle) {
+function userReviews(r: UserReport, style: PersonStyle, o: RenderOptions) {
   const v = r.reviews;
   const s = v.byState;
   const full = style === "full";
@@ -496,7 +562,9 @@ function userReviews(r: UserReport, style: PersonStyle) {
     ? summary +
       table(["PR", "Title", "Author", "Their reviews", "Turnaround", "Clock started at"],
         v.prs.map((p) => [
-          prLink(p), esc(p.title), esc(p.author), esc(p.states.map((x) => STATE_LABEL[x]).join(", ")),
+          prLink(p), esc(p.title), who(p.author, o),
+          esc(p.states.map((x) => STATE_LABEL[x]).join(", ")) +
+            (p.approval === "rubber-stamp" ? ` <span class="muted">(possible rubber stamp)</span>` : ""),
           p.turnaroundHours === null ? `<span class="muted">first review before range</span>` : fmtH(p.turnaroundHours),
           p.startEvent ?? "–",
         ]), [4]) +
@@ -513,20 +581,23 @@ function userReviews(r: UserReport, style: PersonStyle) {
 }
 
 /** One person's report: the shared renderer behind `renderUserHtml` and the full report's People section. */
-const personSections = (r: UserReport, style: PersonStyle) => userAuthored(r, style) + userReviews(r, style);
+const personSections = (r: UserReport, style: PersonStyle, o: RenderOptions = {}) =>
+  userAuthored(r, style) + userReviews(r, style, o);
 
 /** The `--user` personal report as one self-contained page, in the same style as `renderHtml`. */
 export function renderUserHtml(r: UserReport, o: RenderOptions = {}): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PR report for ${esc(r.login)}, ${esc(r.since)} to ${esc(r.until)}</title>
-<style>${CSS}</style></head>
+<style>${CSS}</style>${servedStyle(o)}</head>
 <body><main>
+${o.served ? `<p><a href="${esc(o.served.overviewHref)}">← Overview</a></p>` : ""}
 <header><h1>PR report for ${esc(r.login)}</h1>
 <p class="muted">${esc(r.since)} to ${esc(r.until)}, ${esc(r.scope)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.generatedAt.slice(0, 16).replace("T", " "))} UTC.${dataAsOfNote(o)}
 A <em>review</em> is a review formally submitted by someone other than the PR's author.</p>
 <nav><a href="#authored">PRs created in range</a><a href="#reviews">Reviews submitted in range</a></nav></header>
-${personSections(r, "full")}
-</main></body></html>
+${o.served?.top ?? ""}
+${personSections(r, "full", o)}
+</main>${servedTail(o)}</body></html>
 `;
 }
