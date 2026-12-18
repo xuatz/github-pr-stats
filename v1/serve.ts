@@ -13,7 +13,7 @@ import { buildReport } from "./report.ts";
 import { localFilter, type Owner, resolveRepoRefs, scopeLabel, showsOwner } from "./scope.ts";
 import { dayWindow } from "./search-range.ts";
 import { parseQuery, queryHref, type ServeQuery } from "./serve-query.ts";
-import { defaultStorePath, openStore, parseTarget, type PRStore, type SyncTarget, type TargetCoverage } from "./store.ts";
+import { defaultStorePath, oldestSync, openStore, parseTarget, type PRStore, type SyncTarget, type TargetCoverage } from "./store.ts";
 import { offlineWarnings } from "./sync.ts";
 import { buildUserReport, describeScope } from "./user-report.ts";
 
@@ -71,7 +71,7 @@ type Loaded = {
 };
 
 /** Everything a page needs from the store for one query, or why it can't be answered (as HTML). */
-function load(o: HandlerOptions, q: ServeQuery): Loaded | { error: string } {
+function fromStore(o: HandlerOptions, q: ServeQuery): Loaded | { error: string } {
   const stored = o.store.targets();
   const unknown = q.targets.find((t) => !stored.some((c) => c.target.toLowerCase() === t.toLowerCase()));
   if (unknown) {
@@ -89,18 +89,20 @@ function load(o: HandlerOptions, q: ServeQuery): Loaded | { error: string } {
   const prs = o.store.read(targets, dayWindow(q.since, q.until)).filter(filter.keep).map((n) => toPR(n, showOwner));
   const label = (r: { owner: string; name: string }) => (showOwner ? `${r.owner}/${r.name}` : r.name);
   const scope = scopeLabel(owners);
-  const known = coverage.filter((c): c is TargetCoverage => !!c);
   return {
     stored, targets, prs, scope,
     describedScope: describeScope({ org: scope, repos: repos.repos.map(label), excludeRepos: [] }),
-    warnings: offlineWarnings(o.store, targets, q.since, (t) => `run \`bun stats ${syncFlags(t)} --since ${q.since}\``)
+    warnings: offlineWarnings(o.store, targets, q.since, (t) => `run bun stats ${syncFlags(t)} --since ${q.since}`)
       .map((w) => `<p class="warn">${esc(w)}</p>`).join(""),
-    dataAsOf: known.length === targets.length && known.length ? known.map((c) => c.syncedAt).sort()[0] : null,
+    dataAsOf: oldestSync(coverage),
   };
 }
 
-/** The filter form, holding `q`, submitting to `path`. Every stored target is a checkbox; none ticked means all. */
-function filterForm(path: string, q: ServeQuery, stored: TargetCoverage[]): string {
+/**
+ * The filter form, holding `q`, submitting to `path`. Every stored target is a
+ * checkbox; none ticked means all. A person page has no author filter.
+ */
+function filterForm(path: string, q: ServeQuery, stored: TargetCoverage[], authors: boolean): string {
   const chosen = new Set(q.targets.map((t) => t.toLowerCase()));
   const boxes = stored.map(({ target }) =>
     `<label><input type="checkbox" name="target" value="${esc(target)}"${
@@ -113,41 +115,54 @@ function filterForm(path: string, q: ServeQuery, stored: TargetCoverage[]): stri
     `<label>Created from<input type="date" name="since" value="${esc(q.since)}"></label>` +
     `<label>to<input type="date" name="until" value="${esc(q.until)}"></label>` +
     text("repo", "Repos", q.repos, "all") +
-    text("author", "Authors", q.authors, "all") +
+    (authors ? text("author", "Authors", q.authors, "all") : "") +
     `<fieldset><legend class="muted">Sync targets</legend>${boxes}</fieldset>` +
     `<label class="inline"><span><input type="checkbox" name="bots" value="1"${q.includeBots ? " checked" : ""}> Include bots</span></label>` +
     `<button type="submit">Show</button> <a href="${esc(path)}">Reset</a></form>`;
 }
 
-/** Links and the filter form for a served page at `path`. */
+/**
+ * Links and the filter form for a served page at `path`. Person links drop the
+ * author filter: a person's page picks their own PRs and reviews, as `--user` does.
+ */
 const served = (path: string, q: ServeQuery, { stored, warnings }: Loaded): Served => ({
-  top: filterForm(path, q, stored) + warnings,
+  top: filterForm(path, q, stored, path === "/") + warnings,
   overviewHref: queryHref("/", q),
-  personHref: (login) => queryHref(`/person/${encodeURIComponent(login)}`, q),
+  personHref: (login) => queryHref(`/person/${encodeURIComponent(login)}`, q, { authors: [] }),
   repoHref: (repo) => queryHref("/", q, { repos: [repo] }),
 });
 
 /** The team report with a linked People table: `/`. */
+/** The options personal reports take, for both the People table and a person page. */
+const personOptions = (o: HandlerOptions, q: ServeQuery, d: Loaded, now: Date) => ({
+  org: d.scope, since: q.since, until: q.until, scope: d.describedScope, includeBots: q.includeBots, now,
+  rubberStamp: o.rubberStamp,
+});
+
 function overview(o: HandlerOptions, q: ServeQuery, d: Loaded, now: Date): string {
   const report = buildReport(prsCreatedInRange(d.prs, q.since, q.until), {
     scope: d.scope, since: q.since, until: q.until, includeBots: q.includeBots, now, timeZone: o.timeZone,
     rubberStamp: o.rubberStamp,
   });
-  const people = buildPeople(d.prs, {
-    org: d.scope, since: q.since, until: q.until, scope: d.describedScope, includeBots: q.includeBots, now,
-    rubberStamp: o.rubberStamp,
-  });
+  const people = buildPeople(d.prs, personOptions(o, q, d, now));
   return renderHtml(report, people, { dataAsOf: d.dataAsOf, served: served("/", q, d) });
 }
 
 /** One person's report, as `--user`: `/person/<login>`. */
 function person(o: HandlerOptions, q: ServeQuery, d: Loaded, now: Date, login: string): string {
-  const report = buildUserReport(d.prs, {
-    login, org: d.scope, since: q.since, until: q.until, scope: d.describedScope, includeBots: q.includeBots, now,
-    rubberStamp: o.rubberStamp,
-  });
+  const report = buildUserReport(d.prs, { ...personOptions(o, q, d, now), login });
   const path = `/person/${encodeURIComponent(login)}`;
   return renderUserHtml(report, { dataAsOf: d.dataAsOf, served: served(path, q, d) });
+}
+
+/** The login in `/person/<login>`; undefined for any other path or a malformed escape. */
+function personLogin(path: string): string | undefined {
+  const m = path.match(/^\/person\/([^/]+)$/);
+  try {
+    return m ? decodeURIComponent(m[1]) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -159,18 +174,18 @@ export function createHandler(o: HandlerOptions): (req: Request) => Response {
     // Bun.serve builds the URL from the Host header: refuse names other than
     // localhost, so a page on another site can't rebind its name to us.
     if (!LOCAL_HOSTS.has(url.hostname)) return messagePage("Forbidden: the Report server only answers requests to localhost.", 403);
-    const personMatch = url.pathname.match(/^\/person\/([^/]+)$/);
-    if (url.pathname !== "/" && !personMatch) return messagePage("Not found", 404);
+    const login = url.pathname === "/" ? null : personLogin(url.pathname);
+    if (login === undefined) return messagePage("Not found", 404);
     const now = o.now();
     const parsed = parseQuery(url.searchParams, now);
     if ("error" in parsed) return messagePage(esc(parsed.error), 400);
-    const q = parsed.query;
-    const d = load(o, q);
+    const q = login === null ? parsed.query : { ...parsed.query, authors: [] };
+    const d = fromStore(o, q);
     if ("error" in d) return messagePage(d.error, 400);
     if (!d.stored.length) {
       return messagePage(`The PR store at ${esc(o.storePath)} is empty. Run <code>bun stats</code> to sync it first.`);
     }
-    return html(personMatch ? person(o, q, d, now, decodeURIComponent(personMatch[1])) : overview(o, q, d, now));
+    return html(login === null ? overview(o, q, d, now) : person(o, q, d, now, login));
   };
 }
 

@@ -369,7 +369,8 @@ form.filters input[type=text],form.filters input[type=date]{font:inherit;padding
 
 /**
  * Click a table header to sort its rows, again to reverse. Durations (`1.5h`,
- * `2.0d`), percentages and counts sort as numbers; `–` and empty cells go last.
+ * `2.0d`), percentages (`45% (3)`) and counts sort as numbers, other text as
+ * text (`2026-12-01`, `123abc`); `–` and empty cells go last.
  */
 const SORT_SCRIPT = `document.addEventListener("click", (e) => {
   const th = e.target.closest && e.target.closest("thead th");
@@ -382,7 +383,7 @@ const SORT_SCRIPT = `document.addEventListener("click", (e) => {
   const key = (c) => {
     const t = c ? c.textContent.trim() : "";
     if (t === "" || t === "–") return null;
-    const m = t.match(/^(-?\\d+(?:\\.\\d+)?)(h|d)?/);
+    const m = t.match(/^(-?\\d+(?:\\.\\d+)?)(h|d|%)?(?:\\s|$)/);
     return m ? parseFloat(m[1]) * (m[2] === "d" ? 24 : 1) : t.toLowerCase();
   };
   const body = table.tBodies[0];

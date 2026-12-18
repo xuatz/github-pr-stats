@@ -33,4 +33,4 @@ The rest of #16 stands: this is still a CLI that produces Reports, used mostly b
 - After the first fill, reruns cost a few search pages instead of a full fetch, and every view of a synced org (teams, people, repos, other date ranges in coverage) is local.
 - A team's first fill now fetches the whole org (about 21 minutes once for the measured org, against about 1.5 minutes per run before), in exchange for everything after it being cheap.
 - Reports are no longer "computed fresh from GitHub"; they are as fresh as the last sync, which is why they show it.
-- A store is what a later local UI ([#34](https://github.com/xuatz/github-pr-stats/issues/34)) would read; see [ADR 0002](0002-report-server.md). A hosted Dashboard is still out of scope.
+- A store is what a later local Report server ([#34](https://github.com/xuatz/github-pr-stats/issues/34)) would read; see [ADR 0002](0002-report-server.md). A hosted Dashboard is still out of scope.

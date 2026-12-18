@@ -75,6 +75,15 @@ describe("Report server: person page", () => {
     expect(html).toContain('<a href="/?since=2026-10-01&amp;until=2026-12-18">← Overview</a>');
   });
 
+  test("person links and pages leave out the author filter: the person picks the PRs, as with --user", async () => {
+    const { get } = setup();
+    const overview = (await get("/?since=2026-10-01&author=alice&repo=web")).html;
+    expect(overview).toContain('<a href="/person/bob?since=2026-10-01&amp;until=2026-12-18&amp;repo=web">bob</a>');
+    const page = (await get("/person/bob?since=2026-10-01&author=alice")).html;
+    expect(page).toContain('<a href="https://github.com/acme/web/pull/7">web#7</a>');
+    expect(page).not.toContain('name="author"');
+  });
+
   test("marks each PR the reviewer gave a possible rubber-stamp approval on", async () => {
     const quick = { totalCount: 1, nodes: [{ state: "APPROVED" as const, submittedAt: "2026-11-02T10:30:00Z", author: { login: "bob", __typename: "User" } }] };
     const { get } = setup([
@@ -95,7 +104,7 @@ describe("Report server: what it can't answer", () => {
     const { status, html } = await get("/?since=2026-08-01");
     expect(status).toBe(200);
     expect(html).toContain(
-      '<p class="warn">org:acme: only covered from 2026-09-01, so PRs from 2026-08-01 are incomplete; run `bun stats --org acme --since 2026-08-01` to backfill</p>',
+      '<p class="warn">org:acme: only covered from 2026-09-01, so PRs from 2026-08-01 are incomplete; run bun stats --org acme --since 2026-08-01 to backfill</p>',
     );
     expect((await get("/?since=2026-09-01")).html).not.toContain('class="warn"');
   });
@@ -116,6 +125,7 @@ describe("Report server: what it can't answer", () => {
     ["/?target=org:acme&target=user:xuatz&repo=web", 400, "repo web is ambiguous"],
     ["/nope", 404, "Not found"],
     ["/person/a/b", 404, "Not found"],
+    ["/person/%E0", 404, "Not found"],
   ])("%s is a %i", async (path, status, text) => {
     const { get, synced } = setup();
     synced("user:xuatz");
