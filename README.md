@@ -1,6 +1,6 @@
 # GitHub PR Stats
 
-A small CLI that measures pull-request and code-review health across a GitHub org: who opens PRs, who reviews them, and who reviews whose. It computes everything fresh from GitHub on each run and prints a report. There is no server or database.
+A small CLI that measures pull-request and code-review health across a GitHub org: who opens PRs, who reviews them, and who reviews whose. Each run syncs recent changes from GitHub into a local PR store (a SQLite file) and prints a report computed from it. There is no server.
 
 The script lives in [`v1/`](v1/). It runs on [Bun](https://bun.sh):
 

@@ -212,6 +212,11 @@ describe("empty state and header", () => {
     expect(html).toContain("acme: web, api");
   });
 
+  test("the HTML header says how fresh the PR store's data is", () => {
+    expect(renderUserHtml(build([]), { dataAsOf: "2026-12-11T09:14:30Z" })).toContain("Data as of 2026-12-11 09:14 UTC.");
+    expect(renderUserHtml(build([]))).not.toContain("Data as of");
+  });
+
   test("describeScope", () => {
     expect(describeScope({ org: "acme", repos: [], excludeRepos: ["sandbox"] }))
       .toBe("all repos in acme, excluding sandbox");

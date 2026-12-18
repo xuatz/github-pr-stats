@@ -1,8 +1,8 @@
 // Consumer: main.ts's chooseScope() (which owners to search), the repo names every
-// output shows, `--repo`/`--exclude-repo`/`--team` checks and the search queries.
+// output shows, `--repo`/`--exclude-repo`/`--team` checks and the local filters on the PR store.
 import { describe, expect, test } from "bun:test";
 import {
-  buildSearchBases, needsOrgList, type Owner, repoLabel, resolveRepoRefs, resolveScope, type ScopeInput, scopeLabel,
+  localFilter, needsOrgList, type Owner, repoLabel, resolveRepoRefs, resolveScope, type ScopeInput, scopeLabel,
   showsOwner, teamOrg,
 } from "./scope.ts";
 
@@ -165,37 +165,49 @@ describe("teamOrg", () => {
   });
 });
 
-describe("buildSearchBases", () => {
+describe("localFilter", () => {
+  // The search-based filters fetched exactly these PRs; the store is filtered locally to match.
   const base = { authors: [], repos: [], excludeAuthors: [], excludeRepos: [] };
+  const pr = (nameWithOwner: string, author: string | null) => ({
+    repository: { nameWithOwner }, author: author === null ? null : { login: author },
+  });
+  const prs = [
+    pr("acme/web", "alice"), pr("acme/web", "bob"), pr("acme/api", "Alice"),
+    pr("foo/web", "carol"), pr("foo/sandbox", "alice"), pr("acme/web", null),
+  ];
+  const kept = (f: ReturnType<typeof localFilter>) =>
+    prs.filter(f.keep).map((p) => `${p.repository.nameWithOwner} ${p.author?.login ?? "ghost"}`);
 
-  test("one query per owner, org: or user:", () => {
-    expect(buildSearchBases({ ...base, owners: [org("acme"), me] }).queries).toEqual(["org:acme is:pr", "user:me is:pr"]);
+  test("no filters keeps everything, deleted authors included", () => {
+    expect(kept(localFilter(base))).toHaveLength(prs.length);
   });
 
-  test("a -repo: exclusion goes only into its owner's query", () => {
-    const { queries } = buildSearchBases({
-      ...base,
-      owners: [org("acme"), org("foo")],
-      excludeAuthors: ["bot"],
-      excludeRepos: [{ owner: "foo", name: "sandbox" }],
-    });
-    expect(queries).toEqual(["org:acme is:pr -author:bot", "org:foo is:pr -author:bot -repo:foo/sandbox"]);
+  test("--exclude-author and --exclude-repo drop matching PRs, case-insensitively, only in that owner", () => {
+    const f = localFilter({ ...base, excludeAuthors: ["ALICE"], excludeRepos: [{ owner: "FOO", name: "Sandbox" }] });
+    expect(kept(f)).toEqual(["acme/web bob", "foo/web carol", "acme/web ghost"]);
   });
 
-  test("--repo lists become repo:owner/name queries, minus excluded ones, times authors", () => {
-    const r = buildSearchBases({
+  test("an author list (--author, --team) keeps only their PRs, minus excluded authors", () => {
+    const f = localFilter({ ...base, authors: ["alice", "bob"], excludeAuthors: ["bob"] });
+    expect(kept(f)).toEqual(["acme/web alice", "acme/api Alice", "foo/sandbox alice"]);
+    expect(f.notes).toEqual(["Excluded 1 of 2 authors from the author list"]);
+  });
+
+  test("a repo list keeps only those repos, minus excluded ones, times authors", () => {
+    const f = localFilter({
       ...base,
-      owners: [org("acme"), org("foo")],
       authors: ["alice", "bob"],
       repos: [{ owner: "acme", name: "web" }, { owner: "foo", name: "web" }],
       excludeRepos: [{ owner: "FOO", name: "WEB" }],
     });
-    expect(r.queries).toEqual(["repo:acme/web is:pr author:alice", "repo:acme/web is:pr author:bob"]);
-    expect(r.notes).toEqual(["Excluded 1 of 2 repos from the repo list"]);
+    expect(kept(f)).toEqual(["acme/web alice", "acme/web bob"]);
+    expect(f.notes).toEqual(["Excluded 1 of 2 repos from the repo list"]);
   });
 
-  test("nothing to search when every listed repo is excluded", () => {
+  test("nothing to report when every listed author or repo is excluded", () => {
     const web = { owner: "acme", name: "web" };
-    expect(buildSearchBases({ ...base, owners: [org("acme")], repos: [web], excludeRepos: [web] }).queries).toEqual([]);
+    expect(localFilter({ ...base, repos: [web], excludeRepos: [web] }).empty).toBe(true);
+    expect(localFilter({ ...base, authors: ["a"], excludeAuthors: ["A"] }).empty).toBe(true);
+    expect(localFilter(base).empty).toBe(false);
   });
 });
