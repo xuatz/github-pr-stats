@@ -92,9 +92,10 @@ export type People = {
  * which gives the same result as passing all of them, without 250 passes
  * over 5k PRs.
  */
-export function buildPeople(prs: PR[], opts: Omit<UserReportOptions, "login">): People {
+export function buildPeople(prs: PR[], opts: Omit<UserReportOptions, "login">,
+  includePerson: (login: string) => boolean = () => true): People {
   const unique = [...new Map(prs.map((p) => [p.id, p])).values()];
-  const logins = involvedUsers(unique, opts);
+  const logins = involvedUsers(unique, opts).filter(includePerson);
   const byLogin = new Map<string, PR[]>(logins.map((l) => [l.toLowerCase(), []]));
   for (const pr of unique) {
     const people = new Set<string>();

@@ -8,6 +8,7 @@ import {
   type ApprovalKind, classifyApprovals, countedPRs, DEFAULT_RUBBER_STAMP, finalPRSize, firstApproval, hours, hoursToFirstReview,
   isReview, isRubberStamp, median, type PR, type Review, type RubberStampThresholds, waitStart,
 } from "./aggregate.ts";
+import { buildRecap } from "./recap.ts";
 import { dayWindow } from "./search-range.ts";
 
 export type UserReportOptions = {
@@ -69,6 +70,7 @@ export type UserReport = {
   login: string; org: string; since: string; until: string; scope: string; includeBots: boolean;
   generatedAt: string;
   rubberStamp: RubberStampThresholds;
+  recap: ReturnType<typeof buildRecap>;
   /** PRs the user authored that were created in the range. */
   authored: {
     opened: number;
@@ -120,24 +122,25 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
   const unique = countedPRs([...new Map(prs.map((p) => [p.id, p])).values()], includeBots);
 
   // ---- authored ----
-  const authoredPRs: AuthoredPR[] = unique
+  const opened = unique
     .filter((pr) => isUser(pr.author) && inRange(pr.createdAt))
-    .sort((x, y) => byTime(x.createdAt, y.createdAt))
-    .map((pr) => {
-      const a = firstApproval(pr, includeBots);
-      return {
-        repo: pr.repo, number: pr.number, title: pr.title, url: pr.url, createdAt: pr.createdAt,
-        state: pr.state === "MERGED" ? "merged" : pr.state === "OPEN" ? "open" : "closed",
-        finalLines: finalPRSize(pr),
-        hoursToFirstReview: hoursToFirstReview(pr, includeBots),
-        possibleRubberStamp: !!a && isRubberStamp(pr, a, rubberStamp),
-      };
-    });
+    .sort((x, y) => byTime(x.createdAt, y.createdAt));
+  const authoredPRs: AuthoredPR[] = opened.map((pr) => {
+    const a = firstApproval(pr, includeBots);
+    return {
+      repo: pr.repo, number: pr.number, title: pr.title, url: pr.url, createdAt: pr.createdAt,
+      state: pr.state === "MERGED" ? "merged" : pr.state === "OPEN" ? "open" : "closed",
+      finalLines: finalPRSize(pr),
+      hoursToFirstReview: hoursToFirstReview(pr, includeBots),
+      possibleRubberStamp: !!a && isRubberStamp(pr, a, rubberStamp),
+    };
+  });
   const ttfr = authoredPRs.map((p) => p.hoursToFirstReview).filter((h): h is number => h !== null);
 
   // ---- reviews ----
   const byState: ReviewStateCounts = { approved: 0, changesRequested: 0, commented: 0, dismissed: 0 };
   const reviewedPRs: ReviewedPR[] = [];
+  const humanReviews = [];
   let rubberStampApprovals = 0, leadingApprovals = 0, followOnApprovals = 0;
   for (const pr of unique) {
     if (isUser(pr.author)) continue; // a Review is by someone other than the author
@@ -165,11 +168,13 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
     const firstAt = mine[0].submittedAt!;
     const counts = inRange(firstAt);
     const start = waitStart(pr, firstAt);
+    const turnaroundHours = counts ? hours(start, firstAt) : null;
+    if (!pr.isBot && !mine[0].isBot) humanReviews.push({ pr, firstReviewAt: firstAt, turnaroundHours });
     reviewedPRs.push({
       repo: pr.repo, number: pr.number, title: pr.title, url: pr.url, author: pr.author,
       states: inRangeReviews.map((r) => r.state),
       firstReviewAt: firstAt,
-      turnaroundHours: counts ? hours(start, firstAt) : null,
+      turnaroundHours,
       startEvent: counts ? (start === pr.createdAt ? "created" : "ready for review") : null,
       approval: approvalKind,
     });
@@ -179,6 +184,7 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
   return {
     login: opts.login, org: opts.org, since: opts.since, until: opts.until, scope: opts.scope,
     includeBots, generatedAt: opts.now.toISOString(), rubberStamp,
+    recap: buildRecap(opened, humanReviews),
     authored: {
       opened: authoredPRs.length,
       merged: authoredPRs.filter((p) => p.state === "merged").length,

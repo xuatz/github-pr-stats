@@ -5,6 +5,7 @@ import {
   rubberStampPRs, type RubberStampThresholds, SIZE_BUCKETS, sizeStats, sortedApprovers,
 } from "./aggregate.ts";
 import { createResponseCache, defaultCacheDir } from "./cache.ts";
+import { writeCards } from "./cards.ts";
 import { renderHtml, renderUserHtml } from "./html.ts";
 import { discoverActiveRepos, type RepoNode, repoListSummary, resolveMyRepos } from "./my-repos.ts";
 import { seasonality } from "./seasonality.ts";
@@ -84,6 +85,9 @@ Options:
   --html <path>        also write a self-contained HTML report (trends,
                        review load, author x reviewer pairs, repos, stale PRs,
                        and a collapsed section per person)
+  --cards <dir>        write a shareable HTML recap per active person.
+                       --team, --author or --user select recipients. Cards
+                       count reviews across the selected repos, excluding bots
   --no-cache           fetch everything from GitHub instead of reusing
                        responses cached in the last hour (still refreshes
                        the cache)
@@ -120,6 +124,7 @@ try {
       until: { type: "string" },
       json: { type: "string" },
       html: { type: "string" },
+      cards: { type: "string" },
       author: { type: "string", multiple: true, default: [] },
       repo: { type: "string", multiple: true, default: [] },
       "exclude-author": { type: "string", multiple: true, default: [] },
@@ -584,13 +589,23 @@ if (import.meta.main && !args.user) {
   );
 
   // ---- People (#31): one personal report per involved person, from PRs already fetched ----
-  const people = buildPeople(allPRs, {
+  const personOptions = {
     org: scope, since, until,
     scope: describeScope({ org: scope, repos: repoFilter.map(label), excludeRepos: excludeRepoFilter.map(label) }),
     includeBots: args["include-bots"],
     now: new Date(),
     rubberStamp,
-  });
+  };
+  const people = buildPeople(allPRs, personOptions);
+  if (args.cards) {
+    const recipients = teamMembers || authorFilter.length ? authorFilter : null;
+    const cardFilter = localFilter({
+      authors: [], repos: repoFilter, excludeAuthors: args["exclude-author"], excludeRepos: excludeRepoFilter,
+    });
+    const cardPRs = recipients ? nodes.filter(cardFilter.keep).map(n => toPR(n, showOwner)) : allPRs;
+    const files = await writeCards(args.cards, cardPRs, personOptions, recipients, args["exclude-author"]);
+    console.log(`Wrote ${files.length} recap cards to ${args.cards}`);
+  }
   console.log("\n=== People (authored PRs created in range; reviews submitted in range, on PRs created any time) ===");
   if (people.summary.length) {
     console.table(people.summary.map((p) => ({
@@ -696,7 +711,7 @@ function printRunSummary() {
  */
 async function runUserReport(o: {
   login: string; myRepos: boolean; repo: string[]; excludeRepo: string[]; includeBots: boolean; json?: string;
-  html?: string;
+  html?: string; cards?: string;
 }) {
   const { login } = o;
   const { data: me } = await octokit.rest.users.getAuthenticated();
@@ -717,14 +732,19 @@ async function runUserReport(o: {
   const prs = nodes.filter((n) => filter.keep(n) && involves(n)).map((n) => toPR(n, showOwner));
   console.log(`\n${prs.length} PRs authored or reviewed by ${login}, ${offline ? "read" : "synced and read"} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 
-  const report = buildUserReport(prs, {
+  const personOptions = {
     login, org, since, until,
     scope: describeScope({ org, repos: repoFilter.map(label), excludeRepos: excludeRepoFilter.map(label) }),
     includeBots: o.includeBots,
     now: new Date(),
     rubberStamp,
-  });
+  };
+  const report = buildUserReport(prs, personOptions);
   printUserReport(report);
+  if (o.cards) {
+    const files = await writeCards(o.cards, prs, personOptions, [login], []);
+    console.log(`Wrote ${files.length} recap cards to ${o.cards}`);
+  }
 
   if (o.json) {
     await Bun.write(o.json, JSON.stringify({ ...report, store: storeJson }, null, 2));
@@ -789,6 +809,6 @@ function printUserReport(r: UserReport) {
 if (import.meta.main && args.user) {
   await runUserReport({
     login: args.user, myRepos: args["my-repos"], repo: args.repo, excludeRepo: args["exclude-repo"],
-    includeBots: args["include-bots"], json: args.json, html: args.html,
+    includeBots: args["include-bots"], json: args.json, html: args.html, cards: args.cards,
   });
 }

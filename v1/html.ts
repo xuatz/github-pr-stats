@@ -6,6 +6,7 @@
 // and a small table-sorting script.
 
 import { followOnShare, median, rubberStampShare, SIZE_BUCKETS, sortedApprovers } from "./aggregate.ts";
+import { MIN_SPEED_PRS } from "./recap.ts";
 import type { Seasonality } from "./seasonality.ts";
 import type { People } from "./people.ts";
 import { type Report, STALE_OPEN_DAYS } from "./report.ts";
@@ -393,6 +394,18 @@ function stale(r: Report, o: RenderOptions) {
     `</section>`;
 }
 
+const RECAP_CSS = `
+#recap{overflow-wrap:anywhere}
+.awards{display:flex;flex-wrap:wrap;gap:12px;margin:0}
+.awards div{flex:1 1 250px;background:var(--surface);padding:14px 16px;border-radius:10px}
+.awards dt{font-weight:600;font-size:.9rem}
+.awards dd{margin:4px 0 0;font-size:.9rem}
+.awards strong{font-size:1.25rem}.awards small{font-weight:400;font-size:.8rem}
+#recap ul{list-style:none;padding:0;margin:0}
+#recap li{padding:8px 0;border-top:1px solid var(--grid)}
+#recap li strong,#recap details{font-size:.85rem}
+`;
+
 const CSS = `
 :root{color-scheme:light;--bg:#fff;--fg:#191919;--muted:#666;--grid:#e6e6e6;--line:#d0d0d0;--surface:#f6f6f6;--s1:#257de0;--s2:#f47230}
 @media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#191919;--fg:#efefef;--muted:#9c9c9c;--grid:#333;--line:#444;--surface:#222;--s1:#338ced;--s2:#e76624}}
@@ -407,6 +420,7 @@ nav{margin:12px 0}nav a{margin-right:12px;white-space:nowrap}
 .tiles div{background:var(--surface);border-radius:8px;padding:12px}
 .tiles dt{font-size:.85rem;color:var(--muted)}.tiles dd{margin:0}.tiles dd:nth-of-type(1){font-size:1.8rem;font-weight:600}
 .tiles dd.muted{font-size:.8rem}
+${RECAP_CSS}
 figure{margin:16px 0}figcaption{margin-bottom:4px}
 svg{width:100%;height:auto;display:block}
 svg text{fill:var(--muted);font-size:11px}
@@ -582,6 +596,47 @@ const tiles = (items: [string, string, string][]) =>
 const prLink = (p: { url: string; repo: string; number: number }) =>
   `<a href="${esc(p.url)}">${esc(p.repo)}#${p.number}</a>`;
 
+function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
+  const { mvp, fastest, soulmate, opened, rescues, authors, repos, stories } = r.recap;
+  const cards: string[] = [];
+  const card = (icon: string, label: string, value: string, detail: string) =>
+    cards.push(`<div><dt><span aria-hidden="true">${icon}</span> ${label}</dt><dd><strong>${value}</strong></dd>` +
+      `<dd>${detail}</dd></div>`);
+  const name = (p: NonNullable<typeof mvp>) => who(p.login, o) +
+    (p.tied ? ` <small class="muted">(tied with ${p.tied} more)</small>` : "");
+  if (mvp) card("🏆", "Your MVP", name(mvp), `Reviewed ${mvp.received} of your ${opened} PRs`);
+  if (fastest) {
+    const h = fastest.medianHours;
+    const time = h < 1 / 60 ? "under a minute" : h < 1 ? `${Math.round(h * 60)} min` : fmtH(h);
+    card("⚡", "Speed demon", name(fastest), `Median of ${time} to their first review across ${fastest.received} PRs`);
+  }
+  if (soulmate) card("🤝", "Coding soulmate", name(soulmate),
+    `You reviewed ${soulmate.given} of their PRs. They reviewed ${soulmate.received} of yours.`);
+  if (rescues) card("🛟", "To the rescue", `${rescues} PR${rescues === 1 ? "" : "s"}`,
+    "You gave the first review after a wait of more than 24 hours.");
+  if (authors > 1 || repos > 1) card("🌍", "Review passport", `${authors} author${authors === 1 ? "" : "s"}`,
+    `You reviewed their code across ${repos === 1 ? "1 repository" : `${repos} repositories`}.`);
+  if (!cards.length && !stories.length) return "";
+
+  const rows = stories.map(p => {
+    const records = [
+      p.reviewers && `Biggest crowd · ${p.reviewers} reviewers`,
+      p.reviews && `Most reviews · ${p.reviews} submitted`,
+      p.hoursToMerge && `Longest journey · ${fmtH(p.hoursToMerge)} to merge`,
+    ].filter(Boolean);
+    return `<li><strong>${records.join(" &nbsp; / &nbsp; ")}</strong><br>${prLink(p)} ${esc(p.title)}</li>`;
+  });
+  const highlights = `<section id="recap"><h2>Your review recap</h2>` +
+    (cards.length ? `<dl class="awards">${cards.join("")}</dl>` : "") +
+    (rows.length ? `<h3>PR hall of fame</h3><ul>${rows.join("")}</ul>` : "");
+  if (standalone) return highlights + "</section>";
+  return highlights + `<details><summary>How the highlights work</summary><p>Only people count here, even when bots are included elsewhere. ` +
+    `We count PRs you opened in this period and reviews you submitted in this period, including on older PRs. ` +
+    `Each partnership counts distinct PRs. Coding soulmate uses the smaller of the two counts. ` +
+    `Speed demon compares reviewers with at least ${MIN_SPEED_PRS} PRs, timed from ready for review or creation, ` +
+    `including any time before a review was requested.</p></details></section>`;
+}
+
 /**
  * How a person's two sections render. `full` is the `--user` page: section
  * ids, tiles and the explanatory notes. `compact` is one person inside the
@@ -677,8 +732,49 @@ ${o.served ? `<p><a href="${esc(o.served.overviewHref)}">← Overview</a></p>` :
 A <em>review</em> is a review formally submitted by someone other than the PR's author.</p>
 <nav><a href="#authored">PRs created in range</a><a href="#reviews">Reviews submitted in range</a>${o.seasonality !== undefined ? '<a href="#seasonality">Activity seasonality</a>' : ""}</nav></header>
 ${o.served?.top ?? ""}
+${reviewRecap(r, o)}
 ${personSections(r, "full", o)}
 ${seasonalSection(o.seasonality)}
 </main>${servedTail(o)}</body></html>
+`;
+}
+
+// A separate document for sharing. Only the headline totals and highlights
+// belong here. Never embed the detailed report or server navigation.
+export function renderCardHtml(r: UserReport): string {
+  const year = r.since.slice(0, 4);
+  const title = r.since === `${year}-01-01` && r.until === `${year}-12-31` ? `${year} in review` : "PR highlights";
+  const stats = [
+    [r.authored.opened, "PRs opened"],
+    [r.authored.merged, "PRs merged"],
+    [r.reviews.prsReviewed, "PRs reviewed"],
+  ];
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title} · ${esc(r.login)}</title>
+<style>
+:root{--surface:#f3f5ff;--grid:#dbe0f0;--muted:#525c79}
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(0px,4vw,42px);background:#e9edf8;color:#17234a;font:16px/1.5 system-ui,sans-serif}
+main{max-width:900px;margin:auto;background:white;border-radius:24px;overflow:hidden;box-shadow:0 14px 60px #17234a15}
+header{background:radial-gradient(circle at 95% 0%,#4757bb,transparent 56%),#182450;color:white}
+header,section,footer{padding:clamp(18px,4vw,40px)}
+header small{font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#a7f3da}
+h1{font-size:clamp(2rem,6vw,4rem);line-height:1.15;margin:12px 0;overflow-wrap:anywhere;letter-spacing:-.04em}
+p,h2{margin:0}h2{margin-bottom:16px}h3{margin:26px 0 8px}
+.totals{display:flex;gap:12px;margin:28px 0 0}
+.totals div{flex:1;display:flex;flex-direction:column-reverse;justify-content:flex-end}
+.totals dt{font-size:.9rem}.totals dd{font-size:clamp(1.8rem,5vw,3rem);line-height:1.2;font-weight:750;margin:0;color:#a7f3da}
+${RECAP_CSS}
+.awards div{flex-basis:220px}.awards div:nth-child(2n){background:#e5f8f1}.muted,footer{color:var(--muted)}
+a{color:#3149aa}footer{padding-top:20px;padding-bottom:20px;border-top:1px solid var(--grid);font-size:.85rem;overflow-wrap:anywhere}
+@media print{body{padding:0}main{box-shadow:none}header,.totals dd,header small{color:inherit}li,.awards div{break-inside:avoid}}
+</style></head>
+<body><main><header><small>${title}</small><h1>@${esc(r.login)}</h1>
+<p>${esc(r.since)} to ${esc(r.until)}</p>
+<dl class="totals">${stats.map(([n, label]) => `<div><dt>${label}</dt><dd>${n}</dd></div>`).join("")}</dl></header>
+${reviewRecap(r, {}, true)}
+<footer>${esc(r.scope)} · Counts PRs opened and reviews submitted in this period. Bots excluded.</footer>
+</main></body></html>
 `;
 }

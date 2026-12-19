@@ -178,3 +178,11 @@ describe("Activity seasonality on the overview and person pages", () => {
     expect((await get("/person/bob?repo=api")).html).not.toContain("Oct 2026 · 1");
   });
 });
+
+test("the recap links to the MVP with the same date and repository filters", async () => {
+  const { get } = setup([rawPR(), rawPR({ id: "PR_2", number: 8, url: "https://github.com/acme/web/pull/8" }),
+    rawPR({ id: "PR_3", repository: { name: "api", nameWithOwner: "acme/api" } })]);
+  const { html } = await get("/person/alice?since=2026-10-01&repo=web");
+  expect(html).toContain('<a href="/person/bob?since=2026-10-01&amp;until=2026-12-18&amp;repo=web">bob</a>');
+  expect(html).toContain("Reviewed 2 of your 2 PRs");
+});

@@ -237,3 +237,76 @@ describe("--user flag conflicts", () => {
     });
   }
 });
+
+// Consumer: the person page and --user HTML highlight cards.
+describe("personal review recap", () => {
+  test("fastest uses each reviewer's first review per PR and requires five distinct PRs", () => {
+    const opened = Array.from({ length: 6 }, (_, i) => pr("alice", {
+      readyForReviewAt: "2026-11-03T10:00:00Z",
+      reviews: [
+        review("bot[bot]", "APPROVED", "2026-11-03T10:01:00Z", true),
+        review("bob", "COMMENTED", "2026-11-03T12:00:00Z"),
+        ...(i < 5 ? [
+          review("carol", "APPROVED", "2026-11-04T12:00:00Z"),
+          review(i === 1 ? "Carol" : "carol", "COMMENTED", i < 3 ? "2026-11-03T10:15:00Z" : "2026-11-04T10:00:00Z"),
+        ] : []),
+        ...(i < 4 ? [
+          review("dan", "COMMENTED", "2026-11-03T10:02:00Z"),
+          review("dan", "APPROVED", "2026-11-03T10:03:00Z"),
+        ] : []),
+      ],
+    }));
+    const r = build([...opened, opened[0]], { includeBots: true });
+    expect(r.recap.mvp).toMatchObject({ login: "bob", received: 6 });
+    expect(r.recap.fastest).toMatchObject({ login: "carol", medianHours: 0.25, received: 5 });
+    expect(renderUserHtml(r)).toContain("15 min to their first review across 5 PRs");
+  });
+
+  test("the strongest partnership maximizes the smaller count, including reviews of older PRs", () => {
+    const pair = (login: string, received: number, given: number) => [
+      ...Array.from({ length: received }, () => pr("alice", {
+        reviews: [review(login, "APPROVED", "2026-11-02T11:00:00Z")],
+      })),
+      ...Array.from({ length: given }, () => pr(login, {
+        createdAt: "2026-10-30T10:00:00Z",
+        reviews: [review("alice", "COMMENTED", "2026-11-02T11:00:00Z"), review("alice", "APPROVED", "2026-11-03T10:00:00Z")],
+      })),
+    ];
+    const r = build([...pair("bob", 10, 2), ...pair("carol", 3, 4)]);
+    expect(r.recap.soulmate).toMatchObject({ login: "carol", given: 4, received: 3 });
+  });
+
+  test("rescues require the first human review in range after strictly more than a day of waiting", () => {
+    const mine = review("alice", "APPROVED", "2026-11-03T10:00:00Z");
+    const r = build([
+      pr("bob", { reviews: [review("ci[bot]", "COMMENTED", "2026-11-02T09:01:00Z", true), mine] }),
+      pr("bob", { readyForReviewAt: "2026-11-02T10:00:00Z", reviews: [mine] }),
+      pr("carol", { repo: "api", reviews: [mine, review("dan", "COMMENTED", "2026-11-02T14:00:00Z")] }),
+      pr("carol", { createdAt: "2026-10-20T10:00:00Z", reviews: [review("alice", "COMMENTED", "2026-10-30T12:00:00Z"), mine] }),
+      pr("deps[bot]", { repo: "docs", isBot: true, reviews: [mine] }),
+      pr("eve", { reviews: [review("alice", "COMMENTED", "2026-12-02T12:00:00Z")] }),
+    ], { includeBots: true });
+    expect(r.recap).toMatchObject({ rescues: 1, authors: 2, repos: 2 });
+  });
+
+  test("hall of fame links a multi-record PR once and counts every submitted review", () => {
+    const hit = pr("alice", { title: "Fix <header> & footer", state: "MERGED", mergedAt: "2026-11-12T09:00:00Z",
+      reviews: [
+        review("bob", "COMMENTED", "2026-11-02T10:00:00Z"),
+        review("bob", "APPROVED", "2026-11-03T10:00:00Z"),
+        review("carol", "APPROVED", "2026-11-04T10:00:00Z"),
+      ],
+    });
+    const html = renderUserHtml(build([hit, pr("alice")])).split('<section id="authored">')[0];
+    expect(html.split(hit.url)).toHaveLength(2);
+    expect(html).toContain("Fix &lt;header&gt; &amp; footer");
+    expect(html).toContain("2 reviewers");
+    expect(html).toContain("3 submitted");
+    expect(html).toContain("10.0d to merge");
+  });
+
+  test("a single routine review doesn't get an award", () => {
+    const r = build([pr("alice", { reviews: [review("bob", "APPROVED", "2026-11-02T10:00:00Z")] })]);
+    expect(renderUserHtml(r)).not.toContain("Your review recap");
+  });
+});
