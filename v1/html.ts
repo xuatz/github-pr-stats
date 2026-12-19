@@ -6,6 +6,7 @@
 // and a small table-sorting script.
 
 import { followOnShare, median, rubberStampShare, SIZE_BUCKETS, sortedApprovers } from "./aggregate.ts";
+import type { Seasonality } from "./seasonality.ts";
 import type { People } from "./people.ts";
 import { type Report, STALE_OPEN_DAYS } from "./report.ts";
 import { STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
@@ -131,6 +132,80 @@ const table = (headers: string[], rows: string[][], numeric: number[]) =>
 
 const dataTable = (headers: string[], rows: string[][]) =>
   `<details><summary>Data table</summary>${table(headers, rows, headers.map((_, i) => i).slice(1))}</details>`;
+
+const monthNames = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const half = (month: string) => month.slice(0, 4) + (Number(month.slice(5)) <= 6 ? " H1" : " H2");
+const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+
+function seasonalChart(title: string, points: Seasonality["opened"]["points"], personal: boolean) {
+  const colors = ["var(--s1)", "var(--s2)", "#0d9488", "#a574df", "#db527d"];
+  const groups = Map.groupBy(points, p => half(p.month));
+  const x = (i: number) => ML + (i + 0.5) * PW / 24;
+  // Compare the typical shape across the selected scope at the person's own scale.
+  const scale = sum(points.map(p => p.value)) / (sum(points.map(p => p.scope)) || 1);
+  const baseline = personal ? [...Map.groupBy(points, p => p.index)].sort(([a], [b]) => a - b)
+    .map(([i, ps]) => ({ i, value: scale * sum(ps.map(p => p.scope)) / ps.length })) : [];
+  const ticks = niceTicks(Math.max(...points.map(p => p.value), ...baseline.map(p => p.value)));
+  const y = (v: number) => MT + PH - v * PH / ticks.at(-1)!;
+  const labels = monthNames.slice(0, 6).map((m, i) => m + " / " + monthNames[i + 6]);
+  let svg = axes(ticks, y, v => String(+v.toFixed(2)), labels, i => x(i * 4 + 1.5), 1);
+  let legend = "";
+  if (baseline.length && scale) {
+    svg += `<path class="line ref" d="${baseline.map(({ i, value }, j) =>
+      (j && baseline[j - 1].i === i - 1 ? "L" : "M") + x(i) + "," + y(value)).join(" ")}"/>`;
+    legend += "<span>┄ Scope average (scaled)</span>";
+  }
+  [...groups].forEach(([name, ps], i) => {
+    const color = colors[i];
+    legend += `<span><i class="sw" style="background:${color}"></i>${name}</span>`;
+    svg += `<polyline class="line" stroke="${color}" points="${ps.map(p => x(p.index) + "," + y(p.value)).join(" ")}"/>`;
+    svg += ps.map(p => `<circle fill="${color}" cx="${x(p.index)}" cy="${y(p.value)}" r="3">` +
+      `<title>${p.date} · ${p.value} per week</title></circle>`).join("");
+  });
+  return `<figure><figcaption><strong>${title}</strong> · weekly average over 28 days</figcaption>` +
+    `<p class="legend">${legend}</p><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title} by half-year">${svg}</svg></figure>`;
+}
+
+function seasonalMetric(s: Seasonality, title: string, metric: Seasonality["opened"]) {
+  const { months } = s;
+  if (!metric.rows.size) return `<h3>${title}</h3><p class="muted">No matching activity.</p>`;
+  const years = [...new Set(months.map(m => m.slice(0, 4)))];
+  const rows = [...metric.rows].sort(([a], [b]) => a.localeCompare(b)).map(([login, counts]) => {
+    const mean = sum(counts) / months.length;
+    return years.map(year => {
+      const cells = monthNames.map((name, i) => {
+        const j = months.indexOf(year + "-" + String(i + 1).padStart(2, "0"));
+        if (j < 0) return '<td class="muted">–</td>';
+        const ratio = counts[j] / mean;
+        const intensity = Math.min(80, Math.round(40 * ratio));
+        return `<td class="cell" style="--k:${intensity}%" title="${name} ${year} · ${counts[j]} · ${ratio.toFixed(1)}× average">${counts[j]}</td>`;
+      });
+      return `<tr><th scope="row">${s.login ? "" : esc(login) + " "}${year}</th>${cells.join("")}</tr>`;
+    }).join("");
+  }).join("");
+  const heat = `<div class="scroll"><table class="heatmap"><thead><tr><th>${s.login ? "Year" : "Contributor"}</th>` +
+    monthNames.map(m => `<th>${m}</th>`).join("") + `</tr></thead><tbody>${rows}</tbody></table></div>`;
+  const shares = [...Map.groupBy(months, half)].flatMap(([name, ms]) => {
+    if (ms.length !== 6) return [];
+    const values = ms.map(m => metric.totals[months.indexOf(m)]);
+    const total = sum(values);
+    return [[name, ...[0, 2, 4].map(i => total ? pct((values[i] + values[i + 1]) / total) : "–")]];
+  });
+  const distribution = shares.length ? table(["Half-year", "Jan–Feb / Jul–Aug", "Mar–Apr / Sep–Oct", "May–Jun / Nov–Dec"], shares, [1, 2, 3]) : "";
+  return seasonalChart(title, metric.points, !!s.login) +
+    `<details${s.login ? " open" : ""}><summary>Monthly counts · ${title}</summary>${heat}</details>` +
+    (distribution ? `<details><summary>Share of monthly counts by two-month period</summary>${distribution}</details>` : "");
+}
+
+function seasonalSection(s: Seasonality | null | undefined) {
+  if (s === undefined) return "";
+  const heading = '<h2 id="seasonality">Activity seasonality</h2>';
+  if (!s) return heading + '<p class="muted">No complete month of shared history. Check the date range and sync coverage.</p>';
+  return heading + `<p class="muted">${s.months[0]} to ${s.months.at(-1)} · complete UTC months only, up to 24 months. ` +
+    "Each PR counts once per reviewer per window or month. Darker cells indicate higher counts relative to that person’s monthly average. A dash means unavailable." +
+    (s.login ? " The dashed line averages all selected activity by position in the half-year, scaled to this person’s average." : "") +
+    "</p>" + seasonalMetric(s, "PRs opened", s.opened) + seasonalMetric(s, "PRs reviewed", s.reviewed);
+}
 
 // ---------- sections ----------
 
@@ -453,6 +528,7 @@ export type RenderOptions = {
   /** How fresh the PR store's data was: the oldest last sync among the run's Sync targets. */
   dataAsOf?: string | null;
   served?: Served;
+  seasonality?: Seasonality | null;
 };
 
 /** The head's styles, and the served extras before </main>. */
@@ -466,7 +542,9 @@ const dataAsOfNote = (o: RenderOptions) =>
 export function renderHtml(r: Report, people?: People, o: RenderOptions = {}): string {
   const scope = r.team ? `team ${esc(r.team.slug)} in ${esc(r.scope)}` : esc(r.scope);
   const sections: [string, string][] = [
-    ["headline", "Headline"], ["trends", "Weekly trends"], ["timing", "Review timing"], ["load", "Review load"],
+    ["headline", "Headline"], ["trends", "Weekly trends"],
+    ...(o.seasonality !== undefined ? [["seasonality", "Activity seasonality"] as [string, string]] : []),
+    ["timing", "Review timing"], ["load", "Review load"],
     ["pairings", "Author × reviewer"], ["repos", "Repos"], ["approvals", "Rubber-stamp approvers"], ["stale", "Stale open PRs"],
     ...(people ? [["people", "People"] as [string, string]] : []),
   ];
@@ -482,6 +560,7 @@ A <em>review</em> is a review formally submitted by someone other than the PR's 
 ${o.served?.top ?? ""}
 ${headline(r)}
 ${trends(r)}
+${seasonalSection(o.seasonality)}
 ${timing(r)}
 ${load(r, o)}
 ${pairings(r)}
@@ -596,9 +675,10 @@ ${o.served ? `<p><a href="${esc(o.served.overviewHref)}">← Overview</a></p>` :
 <header><h1>PR report for ${esc(r.login)}</h1>
 <p class="muted">${esc(r.since)} to ${esc(r.until)}, ${esc(r.scope)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.generatedAt.slice(0, 16).replace("T", " "))} UTC.${dataAsOfNote(o)}
 A <em>review</em> is a review formally submitted by someone other than the PR's author.</p>
-<nav><a href="#authored">PRs created in range</a><a href="#reviews">Reviews submitted in range</a></nav></header>
+<nav><a href="#authored">PRs created in range</a><a href="#reviews">Reviews submitted in range</a>${o.seasonality !== undefined ? '<a href="#seasonality">Activity seasonality</a>' : ""}</nav></header>
 ${o.served?.top ?? ""}
 ${personSections(r, "full", o)}
+${seasonalSection(o.seasonality)}
 </main>${servedTail(o)}</body></html>
 `;
 }

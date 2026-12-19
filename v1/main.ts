@@ -7,6 +7,7 @@ import {
 import { createResponseCache, defaultCacheDir } from "./cache.ts";
 import { renderHtml, renderUserHtml } from "./html.ts";
 import { discoverActiveRepos, type RepoNode, repoListSummary, resolveMyRepos } from "./my-repos.ts";
+import { seasonality } from "./seasonality.ts";
 import { buildPeople, prsCreatedInRange } from "./people.ts";
 import { pullRequests, type RawPullRequest, SEARCH_QUERY, type SearchResponse, toPR } from "./pr-node.ts";
 import { buildReport } from "./report.ts";
@@ -189,7 +190,8 @@ const scopeFlags: ScopeFlags = {
   myRepos: args["my-repos"],
 };
 const today = new Date().toISOString().slice(0, 10);
-const since = args.since ??
+const explicitSince = args.since;
+const since = explicitSince ??
   new Date(Date.now() - 90 * 86400_000).toISOString().slice(0, 10);
 const until = args.until ?? today;
 
@@ -328,7 +330,7 @@ async function loadFromStore(owners: Owner[], myRepos: RepoRef[] | null) {
   );
   const dataAsOf = oldestSync(targets.map((t) => store.coverage(t)));
   if (dataAsOf) console.log(`Data as of ${dataAsOf.slice(0, 16).replace("T", " ")} UTC`);
-  return { nodes: store.read(targets, dayWindow(since, until)), dataAsOf, storeJson: { targets: info } };
+  return { targets, nodes: store.read(targets, dayWindow(since, until)), dataAsOf, storeJson: { targets: info } };
 }
 
 // ---------- scope ----------
@@ -422,7 +424,7 @@ if (import.meta.main && !args.user) {
   if (filter.empty) exitWithError("Nothing to report: every --author/--team member or repo is excluded.");
 
   const started = Date.now();
-  const { nodes, dataAsOf, storeJson } = await loadFromStore(owners, args["my-repos"] ? repoFilter : null);
+  const { targets, nodes, dataAsOf, storeJson } = await loadFromStore(owners, args["my-repos"] ? repoFilter : null);
   const allPRs = nodes.filter(filter.keep).map((n) => toPR(n, showOwner));
   // The team report counts only PRs created in the range: older PRs feed people's review sections.
   const prs = prsCreatedInRange(allPRs, since, until);
@@ -660,7 +662,10 @@ if (import.meta.main && !args.user) {
       rubberStamp,
       ...(team && args.team && { team: { slug: args.team, inTeam: team.inTeam } }),
     });
-    await Bun.write(args.html, renderHtml(report, people, { dataAsOf }));
+    await Bun.write(args.html, renderHtml(report, people, {
+      dataAsOf,
+      seasonality: seasonality(store, targets, { since: explicitSince, until, keep: filter.keep, includeBots: args["include-bots"] }),
+    }));
     console.log(`\nWrote ${args.html}`);
   }
 
@@ -705,7 +710,7 @@ async function runUserReport(o: {
   if (filter.empty) exitWithError("Nothing to report: every --repo is excluded.");
 
   const started = Date.now();
-  const { nodes, dataAsOf, storeJson } = await loadFromStore(owners, o.myRepos ? repoFilter : null);
+  const { targets, nodes, dataAsOf, storeJson } = await loadFromStore(owners, o.myRepos ? repoFilter : null);
   const who = login.toLowerCase();
   const involves = (n: RawPullRequest) =>
     n.author?.login.toLowerCase() === who || n.reviews.nodes.some((r) => r.author?.login.toLowerCase() === who);
@@ -726,7 +731,10 @@ async function runUserReport(o: {
     console.log(`\nWrote ${o.json}`);
   }
   if (o.html) {
-    await Bun.write(o.html, renderUserHtml(report, { dataAsOf }));
+    await Bun.write(o.html, renderUserHtml(report, {
+      dataAsOf,
+      seasonality: seasonality(store, targets, { since: explicitSince, until, keep: filter.keep, includeBots: o.includeBots, login }),
+    }));
     console.log(`\nWrote ${o.html}`);
   }
   printRunSummary();

@@ -144,3 +144,37 @@ describe("Report server: what it can't answer", () => {
     }
   });
 });
+
+describe("Activity seasonality on the overview and person pages", () => {
+  test("the default overlay reaches beyond the headline range and compares complete halves only", async () => {
+    const { get, synced } = setup([rawPR({
+      createdAt: "2025-04-24T10:00:00Z", updatedAt: "2025-04-25T10:00:00Z", reviews: { nodes: [], totalCount: 0 },
+    })]);
+    synced("org:acme", "2024-01-01T00:00:00Z");
+    const { html } = await get("/?repo=web");
+    expect(html).toContain("<dt>PRs opened</dt><dd>0</dd>");
+    expect(html).toContain("2024-12 to 2026-11");
+    expect(html).toContain("2025-04-30 · 0.25 per week");
+    expect(html).toContain('<th scope="row">2025 H1</th><td class="num">0%</td><td class="num">100%</td>');
+    expect(html).not.toContain('<th scope="row">2026 H2</th>');
+    const filtered = await get("/?repo=web&since=2026-09-19");
+    expect(filtered.html).toContain("2026-10 to 2026-11");
+    expect(filtered.html).not.toContain("2025-04-30");
+  });
+
+  test("the person sees distinct reviewed PRs on older work and a baseline for the selected repo", async () => {
+    const review = rawPR().reviews.nodes[0];
+    const { get } = setup([rawPR({
+      createdAt: "2026-08-01T00:00:00Z", updatedAt: "2026-10-25T00:00:00Z",
+      reviews: { totalCount: 2, nodes: [
+        { ...review, state: "COMMENTED", submittedAt: "2026-10-15T10:00:00Z" },
+        { ...review, submittedAt: "2026-10-24T10:00:00Z" },
+      ] },
+    })]);
+    const { html } = await get("/person/BOB?repo=web");
+    expect(html).toContain("Scope average (scaled)");
+    expect(html).toContain("Oct 2026 · 1 · 3.0× average");
+    expect(html).toContain("2026-10-31 · 0.25 per week");
+    expect((await get("/person/bob?repo=api")).html).not.toContain("Oct 2026 · 1");
+  });
+});
