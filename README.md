@@ -8,6 +8,7 @@ Run these commands from the repository root with [Bun](https://bun.sh) 1.4.5 or 
 bun install
 bun run stats --org my-org --team my-team    # last 90 days, team members' PRs
 bun run stats --help
+bun run sync --org my-org --since 2021-12-20 # resumable backfill without a report
 bun run serve                                # browse the PR store at http://localhost:4319
 ```
 

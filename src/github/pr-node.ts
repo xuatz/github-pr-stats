@@ -6,6 +6,19 @@ import { createHash } from "node:crypto";
 import type { PR, Review } from "../reports/aggregate.ts";
 
 const reviewer = "requestedReviewer { __typename ... on User { login } ... on Bot { login } }";
+export const REVIEW_FIELDS = `reviews(first: 100) {
+          totalCount
+          nodes { state createdAt submittedAt author { login __typename } }
+        }`;
+export const REQUEST_FIELDS = `reviewRequests(first: 100) { totalCount nodes { ${reviewer} } }
+        requestEvents: timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT], first: 100) {
+          pageInfo { hasNextPage }
+          nodes {
+            __typename
+            ... on ReviewRequestedEvent { createdAt ${reviewer} }
+            ... on ReviewRequestRemovedEvent { createdAt ${reviewer} }
+          }
+        }`;
 export const SEARCH_QUERY = `
 query ($q: String!, $cursor: String, $first: Int!) {
   rateLimit { cost remaining resetAt }
@@ -18,21 +31,10 @@ query ($q: String!, $cursor: String, $first: Int!) {
         additions deletions changedFiles
         repository { name nameWithOwner }
         author { login __typename }
-        reviews(first: 100) {
-          totalCount
-          nodes { state createdAt submittedAt author { login __typename } }
-        }
+        ${REVIEW_FIELDS}
         # Draft-adjusted review timing and the unreviewed-PR split.
         isDraft
-        reviewRequests(first: 100) { totalCount nodes { ${reviewer} } }
-        requestEvents: timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT], first: 100) {
-          pageInfo { hasNextPage }
-          nodes {
-            __typename
-            ... on ReviewRequestedEvent { createdAt ${reviewer} }
-            ... on ReviewRequestRemovedEvent { createdAt ${reviewer} }
-          }
-        }
+        ${REQUEST_FIELDS}
         mergedBy { login __typename }
         timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], first: 1) {
           nodes { ... on ReadyForReviewEvent { createdAt } }

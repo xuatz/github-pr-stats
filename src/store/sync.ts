@@ -7,6 +7,8 @@
 import { type RawPullRequest, SEARCH_QUERY_VERSION } from "../github/pr-node.ts";
 import type { SearchWindow, WindowField } from "../github/search-range.ts";
 import type { Owner, RepoRef } from "../scope/scope.ts";
+import { enrichTarget } from "./enrich.ts";
+import type { GraphQL } from "../github/github.ts";
 import { isCovered, type PRStore, type SyncTarget, type TargetCoverage } from "./store.ts";
 
 /**
@@ -26,7 +28,11 @@ export type SyncOptions = {
   now: () => Date;
   /** `--since`, YYYY-MM-DD (UTC). */
   since: string;
-  /** `--resync`: delete the target's rows and refetch them from C₀ (or --since, if earlier). */
+  /** Live lookups for additive migrations. */
+  graphql?: GraphQL;
+  /** Original start time when resuming a saved search after an interruption. */
+  started?: Date;
+  /** Replace the target after a complete refetch from C₀ (or --since, if earlier). */
   resync?: boolean;
   log?: (line: string) => void;
 };
@@ -54,14 +60,27 @@ export const duration = (seconds: number) =>
 /** The incremental search starts this long before the last sync, to absorb search-index lag. */
 export const SYNC_OVERLAP_MS = 60 * 60 * 1000;
 
+// Only apply an upgrade to the exact pair of query shapes it understands.
+// Other transitions use a staged full fetch.
+const enrichmentFor = (version: string) =>
+  version === "d94b6c5d3699" && SEARCH_QUERY_VERSION === "b1220e60bf1f" ? enrichTarget : undefined;
+
 /** Sync one target, then commit its coverage. An interrupted sync throws before claiming any. */
 export async function syncTarget(target: SyncTarget, o: SyncOptions): Promise<SyncResult> {
-  const started = o.now();
+  const started = o.started ?? o.now();
   const base = `${target} is:pr`;
   const end = endOfDay(started);
   const S = `${o.since}T00:00:00Z`;
-  const stored = o.store.coverage(target);
+  const existing = o.store.coverage(target);
   const log = o.log ?? (() => {});
+  const enrich = existing && !o.resync && enrichmentFor(existing.queryVersion);
+  if (enrich) {
+    if (!o.graphql) throw new Error("Review enrichment needs a GitHub connection");
+    log(`${target}: enriching existing PRs with review times and requests`);
+    await enrich(o.store, target, o.graphql, log);
+    o.store.saveCoverage({ ...existing, queryVersion: SEARCH_QUERY_VERSION });
+  }
+  const stored = o.store.coverage(target);
   const stale = !!stored && stored.queryVersion !== SEARCH_QUERY_VERSION;
   const resync = !!stored && (o.resync || stale);
   // A resync is a first fill from wherever coverage started, so it never shrinks.
@@ -70,12 +89,12 @@ export async function syncTarget(target: SyncTarget, o: SyncOptions): Promise<Sy
     const took = stored.fullFetchSeconds === null ? "" : ` (the last full fetch took about ${duration(stored.fullFetchSeconds)})`;
     log(`${target}: stored with an older version of the search query, so resyncing from ${day(from)}${took}`);
   }
-  if (resync) o.store.resetTarget(target);
+  const replacement = resync ? o.store.replacement(target) : null;
   const prior = resync ? null : stored;
 
   let fetched = new Set<string>();
   const onPage = (nodes: RawPullRequest[]) => {
-    o.store.write(nodes, iso(o.now()));
+    (replacement ?? o.store).write(nodes, iso(o.now()));
     for (const n of nodes) fetched.add(n.id);
   };
   const elapsed = () => (o.now().getTime() - started.getTime()) / 1000;
@@ -87,7 +106,8 @@ export async function syncTarget(target: SyncTarget, o: SyncOptions): Promise<Sy
       target, coveredFrom: from, updatedFrom: from, syncedAt: iso(started), queryVersion: SEARCH_QUERY_VERSION,
       fullFetchSeconds: elapsed(),
     };
-    o.store.saveCoverage(coverage);
+    if (replacement) replacement.finish(coverage);
+    else o.store.saveCoverage(coverage);
     const what = resync ? "resynced" : "first fill";
     return { target, coverage, summary: `${target}: ${what}, ${fetched.size} PRs fetched, covered from ${day(from)}` };
   }
@@ -155,7 +175,8 @@ export function offlineWarnings(
     const c = store.coverage(t);
     if (!c) return [`${t}: never synced; ${fix(t)} to fetch it`];
     if (c.queryVersion !== SEARCH_QUERY_VERSION) {
-      return [`${t}: stored with an older version of the search query; ${fix(t)} to resync`];
+      const action = enrichmentFor(c.queryVersion) ? "add review times and requests" : "resync";
+      return [`${t}: stored with an older version of the search query; ${fix(t)} to ${action}`];
     }
     if (!isCovered(c, S)) {
       const from = c.coveredFrom > c.updatedFrom ? c.coveredFrom : c.updatedFrom;

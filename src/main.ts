@@ -11,18 +11,19 @@ import { renderHtml, renderUserHtml } from "./output/html.ts";
 import { discoverActiveRepos, type RepoNode, repoListSummary, resolveMyRepos } from "./scope/my-repos.ts";
 import { seasonality } from "./reports/seasonality.ts";
 import { buildPeople, prsCreatedInRange } from "./reports/people.ts";
-import { pullRequests, type RawPullRequest, SEARCH_QUERY, type SearchResponse, toPR } from "./github/pr-node.ts";
+import { type RawPullRequest, type SearchResponse, toPR } from "./github/pr-node.ts";
 import { buildReport } from "./reports/report.ts";
 import {
   localFilter, needsOrgList, type Owner, type RepoRef, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
   showsOwner, teamOrg,
 } from "./scope/scope.ts";
-import { dayWindow, forEachPageInRange, searchAllInRange, type SearchWindow } from "./github/search-range.ts";
+import { dayWindow, searchAllInRange, type SearchWindow } from "./github/search-range.ts";
 import { fetchWithRetry } from "./github/retry.ts";
 import { defaultStorePath, oldestSync, openStore, type TargetCoverage } from "./store/store.ts";
-import { longestSyncQuery, offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./store/sync.ts";
+import { longestSyncQuery, offlineWarnings, syncTarget, syncTargetsFor } from "./store/sync.ts";
 import { splitReviewers } from "./reports/team.ts";
 import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./reports/user-report.ts";
+import { getToken, githubSearch } from "./github/sync-network.ts";
 
 /**
  * GitHub PR review stats: who opens PRs and who reviews them.
@@ -98,9 +99,8 @@ PR store (raw PRs kept between runs; filters above are applied to it locally):
                        ~/.local/share, then github-pr-stats/store.sqlite)
   --offline            don't sync: report from what's stored, warning if
                        the date range isn't covered
-  --resync             delete the stored PRs of the owners (or repos) in
-                       scope and fetch them again from GitHub (as
-                       --no-cache does, skipping cached responses)
+  --resync             replace stored PRs only after fetching the whole
+                       target again from GitHub, skipping cached responses
   Each run first syncs every owner in scope (a repo with --my-repos, unless
   its owner is synced as a whole): PRs updated since an hour before the last
   sync, plus anything before the stored range when --since is earlier.
@@ -203,16 +203,6 @@ const since = explicitSince ??
   new Date(Date.now() - 90 * 86400_000).toISOString().slice(0, 10);
 const until = args.until ?? today;
 
-async function getToken(): Promise<string> {
-  const fromEnv = process.env.GITHUB_TOKEN;
-  if (fromEnv) return fromEnv;
-  const out = Bun.spawnSync(["gh", "auth", "token"], { stderr: "ignore" });
-  if (!out.success) {
-    throw new Error("No token: set GITHUB_TOKEN or run `gh auth login`");
-  }
-  return out.stdout.toString().trim();
-}
-
 const octokit = new Octokit({ auth: await getToken() });
 
 // Raw responses from the last hour, keyed by request (never the token).
@@ -225,31 +215,9 @@ let lastRateLimit = null as SearchResponse["rateLimit"] | null;
 /** Set once the scope is known: name repos `owner/name` when it spans several owners. */
 let showOwner = false;
 
-/**
- * One page of a search. Retries GitHub's empty "timed out" responses with
- * smaller pages (see retry.ts); the page size isn't part of the cache key,
- * because the next page always starts from the cursor this one returned.
- */
-const fetchSearchPage = (q: string, cursor: string | null): Promise<SearchResponse> =>
-  cache.through(
-    { query: SEARCH_QUERY, variables: { q, cursor } },
-    () => fetchWithRetry(
-      (first) => octokit.graphql<SearchResponse>(SEARCH_QUERY, { q, cursor, first }),
-      { isValid: (res) => Array.isArray(res.search?.nodes) },
-    ),
-  );
-
-/**
- * The sync's search: a `created:` or `updated:` window, split while it has
- * >1000 hits, through the response cache, handing over each page of PRs as
- * it arrives so the store writes it before the next is fetched.
- */
-const searchPages: PageSearch = (base, window, field, onPage) =>
-  forEachPageInRange<RawPullRequest>(base, window, field, async (q, cursor) => {
-    const res = await fetchSearchPage(q, cursor);
-    lastRateLimit = res.rateLimit;
-    return { issueCount: res.search.issueCount, ...res.search.pageInfo, nodes: pullRequests(res.search.nodes) };
-  }, onPage, console.log);
+const graphql = octokit.graphql;
+const searchPages = githubSearch(graphql, (request, fetch) => cache.through(request, fetch),
+  console.log, (rate) => { lastRateLimit = rate; });
 
 // --my-repos discovery (#32): only each hit's repo, 100 per page.
 const REPO_SEARCH_QUERY = `
@@ -327,7 +295,7 @@ async function loadFromStore(owners: Owner[], myRepos: RepoRef[] | null) {
     console.log(`\nSyncing ${targets.length === 1 ? "1 target" : `${targets.length} targets`} into the PR store at ${storePath}`);
     for (const target of targets) {
       const r = await syncTarget(target, {
-        store, search: searchPages, now: () => new Date(), since, resync, log: console.log,
+        store, graphql, search: searchPages, now: () => new Date(), since, resync, log: console.log,
       });
       console.log(r.summary);
     }

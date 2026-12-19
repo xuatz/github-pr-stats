@@ -163,15 +163,19 @@ describe("resync", () => {
     expect(r.summary).toBe("org:acme: resynced, 1 PRs fetched, covered from 2026-09-01");
   });
 
-  test("an interrupted --resync claims no coverage over the rows it deleted, so the next run refills", async () => {
-    const gh = fakeGitHub(prs());
+  test("an interrupted --resync leaves the previous report and coverage available", async () => {
+    const remote = prs();
+    const gh = fakeGitHub(remote);
     const store = openStore(":memory:");
     await seed(store, gh);
-    gh.failAfter(0);
+    const before = store.coverage("org:acme");
+    remote.push(rawPR({ id: "new-1" }), rawPR({ id: "new-2" }));
+    gh.failAfter(1);
     await expect(syncTarget("org:acme", {
       store, search: gh.search, now: at("2026-12-12T10:00:00Z"), since: "2026-10-01", resync: true,
     })).rejects.toThrow("network down");
-    expect(store.coverage("org:acme")).toBeNull();
+    expect(store.coverage("org:acme")).toEqual(before);
+    expect(ids(store)).toEqual(["a", "deleted-on-github"]);
   });
 
   test("a target stored with another query version is resynced automatically, saying why and how long it took last time", async () => {

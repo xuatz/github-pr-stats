@@ -9,6 +9,7 @@
   "scripts": {
     "stats": "bun src/main.ts",
     "serve": "bun src/server/serve.ts",
+    "sync": "bun src/store/sync-cli.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

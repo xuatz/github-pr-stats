@@ -17,6 +17,7 @@ bun run stats --my-repos                                # repos you authored or 
 bun run stats --my-repos --org my-org                   # ...only those in my-org
 bun run stats --org my-org --offline                    # report from the PR store, no sync
 bun run stats --help
+bun run sync --org my-org --since 2021-12-20             # resumable history sync, no report
 bun run serve                                           # browse the PR store at http://localhost:4319
 ```
 
@@ -82,7 +83,7 @@ The HTML overview, repo and person pages and the JSON `requests` field cover ind
 - A request ends at the person's next submitted review or when someone removes the request. Repeated requests while one is active count once. A new request after either outcome starts a new wait. **Median response** uses only answered requests and measures elapsed time from request to submission.
 - **Unanswered** includes outstanding requests on open PRs and requests that went unanswered before a PR closed or merged. Removed requests appear separately. An outstanding request with no matching timeline event has an unknown start.
 - **PRs reviewed** counts distinct PRs. **Unsolicited** counts those where the person's first review had no active individual request. Team requests cannot be attributed to individuals. Bot filtering follows the other review tables.
-- The sync fetches up to 100 request events, 100 outstanding requests and 100 reviews per PR. This section excludes PRs with truncated or missing histories and shows the excluded count. Older stores get the new fields on the next online sync, which automatically refetches the covered range after a query change.
+- The sync fetches up to 100 request events, 100 outstanding requests and 100 reviews per PR. This section excludes PRs with truncated or missing histories and shows the excluded count. The next online sync [enriches existing PRs](#sync-without-a-report) from the previous store format.
 
 ## Personal highlights and shareable cards
 
@@ -119,9 +120,27 @@ Share the individual files with their recipients. Cards include totals, collabor
 - It can't be combined with `--repo`.
 - The two searches fetch only each PR's repo (100 per page), are split by date like the main search, and are cached like every other response.
 
+## Sync without a report
+
+Run from the repository root. To extend an existing store, point the command at the same file and choose an earlier date. Both commands below use the default store.
+
+```sh
+bun run sync --org my-org --since 2021-12-20
+bun run serve
+```
+
+Use the date filter in the browser to see the older PRs. The default view still covers the last 90 days. You can also run `bun run stats --org my-org --since 2021-12-20 --offline` after the sync.
+
+- Repeat `--org` for several organizations, or set `GITHUB_PR_STATS_ORG` for one. The default start date is 90 days ago. Pass `--store <path>` to sync, serve and stats to share a different file.
+- The command works backwards in 30-day batches. Each finished batch extends the usable range. Set `--batch-days 7` for smaller steps. Logs show coverage, page counts and a rough estimate based on completed batches. Expect variation with PR volume and waits.
+- **Pause and resume** with Ctrl-C and the same command. Use an explicit `--since` for a multi-day run. SQLite retains the active batch's search responses across restarts, so already fetched pages replay locally even after the one-hour stats cache expires. The batch is cleared after success. Changing the range, batch size or rebuild mode, or advancing coverage through another sync, can restart that batch. Completed coverage stays available.
+- **Rate limits.** Requests run serially. The command checks the live GraphQL quota before starting and pauses at or below 500 remaining points until reset. Set `--reserve 1000` to leave more room for other work. A request can cross the threshold. Secondary limits use the server's retry delay or increasing waits, with up to three retries. If a retry fails permanently, rerun the same command after resolving the error.
+- **Existing PRs.** Both sync and online stats upgrade the previous store format in place. They look up stored GitHub node IDs in groups of up to 50, adding review creation times, outstanding requests and request history. Old reviews have no IDs, so each PR's review list is refreshed together with its requests. Other fields stay intact until the normal update search refreshes that PR. Completed PRs are skipped on retry. An unavailable PR stops the upgrade and identifies the affected URL. Check access before considering a full replacement.
+- **Full replacement.** Use `--resync` only for repair. It fetches at least the entire previously covered range before replacing it, even with a small batch size. A PR no longer visible to your token can disappear from the replacement. Ordinary history backfills need no such flag.
+
 ## PR store
 
-Runs read from a local **PR store**: raw PRs fetched from GitHub and kept between runs, in SQLite at `$XDG_DATA_HOME/github-pr-stats/store.sqlite`, or `~/.local/share/github-pr-stats/store.sqlite` when `XDG_DATA_HOME` isn't set (on macOS too). `--store <path>` uses another file. Nothing is ever pruned; deleting the file is the reset. See [ADR 0001](../docs/adr/0001-pr-store.md) for why.
+Runs read from a local **PR store**: raw PRs fetched from GitHub and kept between runs, in SQLite at `$XDG_DATA_HOME/github-pr-stats/store.sqlite`, or `~/.local/share/github-pr-stats/store.sqlite` when `XDG_DATA_HOME` isn't set (on macOS too). `--store <path>` uses another file. Ordinary syncs retain older rows. See [ADR 0001](../docs/adr/0001-pr-store.md) for why.
 
 **Sync targets.** The store syncs and tracks coverage per **Sync target**: a whole org (`org:x`) or your account's repos (`user:x`) for each owner in scope. With `--my-repos`, each repo is its own target (`repo:x/y`) unless its owner is already synced as a whole. `--team`, `--author`, `--exclude-author`, `--repo`, `--exclude-repo`, `--user`, `--until` and bot filtering are applied to the store locally, so a team's report, a person's report or another repo of a synced org needs no extra searches.
 
@@ -130,18 +149,18 @@ Runs read from a local **PR store**: raw PRs fetched from GitHub and kept betwee
 - **First fill**: the first run for a target fetches PRs created since `--since` and PRs created before it but updated since, then covers from `--since`. For a team this means fetching the whole org once: about 21 minutes for the org measured under [People](#people), against about 1.5 minutes per run for just the team before.
 - **Every run** first fetches each target's PRs updated since an hour before its last sync, overwriting the stored rows. The hour's overlap absorbs GitHub's search-index lag. After the first fill this is usually one or two search pages.
 - **Backfill**: an earlier `--since` than the target's coverage fetches only the gap, so coverage stays one range.
-- Rows are written page by page, but a target's coverage is saved only after its whole sync finishes, so an interrupted sync never claims coverage. Rerunning resumes quickly, because the pages it already fetched are in the [response cache](#response-cache).
-- When the search query in the code changes, the stored rows no longer match it: the run says so, with roughly how long the last full fetch took, and resyncs that target.
-- Two runs at once (for example in two worktrees) share the file safely.
+- Coverage advances after each successful sync batch. The dedicated sync command saves unfinished search pages in SQLite. Online stats uses the one-hour [response cache](#response-cache).
+- Known additive query upgrades use [enrichment](#sync-without-a-report). An incompatible query change triggers a full replacement.
+- Reports can read the store during a sync. Run one sync at a time per target to keep progress consistent.
 
 Each run prints a line per target, such as `org:my-org: 37 PRs updated since 2026-12-11 08:14, covered from 2026-09-13`, then `Data as of <last sync>`. The HTML report's header says the same, and `--json` gets `store: { targets: [{ target, coveredFrom, updatedFrom, syncedAt }] }`, with UTC timestamps.
 
 - `--offline` skips the sync and reports from what's stored, warning about each target that was never synced, doesn't cover `--since`, or was stored with an older query.
-- `--resync` deletes the stored PRs of the targets in scope and fetches them again from where their coverage starts. Like `--no-cache`, it skips cached responses, so it really asks GitHub again. Otherwise a PR deleted on GitHub, or moved to another owner, stays in the store as it was.
+- `--resync` stages freshly fetched rows and swaps them into the store with their coverage in one transaction after the target finishes. A failed replacement leaves the original rows available. Otherwise a PR deleted on GitHub, or moved to another owner, stays in the store as it was.
 
 ## Response cache
 
-Underneath the PR store, each raw GitHub response (every GraphQL search page the sync makes, the team member list for `--team`, your org list and the `--my-repos` searches) is saved as one JSON file in `$XDG_CACHE_HOME/github-pr-stats/`, or `~/.cache/github-pr-stats/` when `XDG_CACHE_HOME` isn't set. A rerun within an hour of the same request reuses the saved response instead of asking GitHub again, so rerunning over the same date range is quick and doesn't use up the rate limit. The cache is per user, so it is shared across checkouts and worktrees.
+For `bun run stats`, each raw GitHub response (every GraphQL search page, the team member list for `--team`, your org list and the `--my-repos` searches) is saved as one JSON file in `$XDG_CACHE_HOME/github-pr-stats/`, or `~/.cache/github-pr-stats/` when `XDG_CACHE_HOME` isn't set. A rerun within an hour of the same request reuses the saved response instead of asking GitHub again, so rerunning over the same date range is quick and doesn't use up the rate limit. The cache is per user, so it is shared across checkouts and worktrees.
 
 - Entries expire 1 hour after they were written. There's no option to change this. An expired file is deleted when the script finds it.
 - `--no-cache` fetches everything from GitHub, and still saves the fresh responses for the next run.

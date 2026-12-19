@@ -62,6 +62,19 @@ export function oldestSync(coverage: (TargetCoverage | null)[]): string | null {
 export type ReadWindow = { from: string; to: string };
 
 export type PRStore = {
+  /** Read bounded chunks without keeping a SQLite cursor open during network calls. */
+  scan(target: SyncTarget): Iterable<RawPullRequest[]>;
+  /** A replacement stays private until finish() swaps it in with its coverage. */
+  replacement(target: SyncTarget): {
+    write(nodes: RawPullRequest[], fetchedAt: string): void;
+    finish(coverage: TargetCoverage): void;
+  };
+  /** Retain completed search pages only for the active sync-only batch. */
+  checkpoint(target: SyncTarget, job: string, now: Date): {
+    started: Date;
+    page<T>(key: string, fetch: () => Promise<T>): Promise<T>;
+    clear(): void;
+  };
   /** Upsert one page of nodes in a single transaction. */
   write(nodes: RawPullRequest[], fetchedAt: string): void;
   /** The stored nodes of these targets created by `to`, and created or updated on or after `from`. */
@@ -101,6 +114,14 @@ CREATE TABLE IF NOT EXISTS targets (
   syncedAt TEXT NOT NULL,
   queryVersion TEXT NOT NULL,
   fullFetchSeconds REAL
+);
+CREATE TABLE IF NOT EXISTS sync_batches (
+  target TEXT PRIMARY KEY COLLATE NOCASE,
+  job TEXT NOT NULL, started TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_pages (
+  target TEXT COLLATE NOCASE, key TEXT, response TEXT NOT NULL,
+  PRIMARY KEY (target, key)
 );`;
 
 /** Open (creating if needed) the store at `path`, or `:memory:`. WAL and a busy timeout let two runs share it. */
@@ -132,7 +153,64 @@ export function openStore(path: string): PRStore {
     return repo === null ? { sql: "owner = ?", params: [owner] } : { sql: "(owner = ? AND repo = ?)", params: [owner, repo] };
   };
 
-  return {
+  const store: PRStore = {
+    *scan(target) {
+      const p = targetClause(target);
+      const scan = db.query<{ id: string; node: string }, string[]>(
+        `SELECT id, node FROM prs WHERE ${p.sql} AND id > ? ORDER BY id LIMIT 100`,
+      );
+      let after = "";
+      while (true) {
+        const rows = scan.all(...p.params, after);
+        if (!rows.length) return;
+        after = rows.at(-1)!.id;
+        yield rows.map((r) => JSON.parse(r.node) as RawPullRequest);
+      }
+    },
+    replacement(target) {
+      db.run("CREATE TEMP TABLE IF NOT EXISTS replacement (id TEXT PRIMARY KEY, node TEXT, fetched TEXT)");
+      db.run("DELETE FROM replacement");
+      const stage = db.prepare("INSERT OR REPLACE INTO replacement VALUES (?, ?, ?)");
+      return {
+        write: db.transaction((nodes: RawPullRequest[], fetched: string) => {
+          for (const n of nodes) stage.run(n.id, JSON.stringify(n), fetched);
+        }),
+        finish: db.transaction((coverage: TargetCoverage) => {
+          store.resetTarget(target);
+          const rows = db.query<{node: string; fetched: string}, []>("SELECT node, fetched FROM replacement");
+          for (const row of rows.iterate()) store.write([JSON.parse(row.node)], row.fetched);
+          store.saveCoverage(coverage);
+          db.run("DELETE FROM replacement");
+        }),
+      };
+    },
+    checkpoint(target, job, now) {
+      const clear = db.transaction(() => {
+        db.query("DELETE FROM sync_pages WHERE target = ?").run(target);
+        db.query("DELETE FROM sync_batches WHERE target = ?").run(target);
+      });
+      const started = db.transaction(() => {
+        const prev = db.query<{job: string; started: string}, [string]>(
+          "SELECT job, started FROM sync_batches WHERE target = ?",
+        ).get(target);
+        if (prev?.job === job) return new Date(prev.started);
+        clear();
+        db.query("INSERT INTO sync_batches VALUES (?, ?, ?)").run(target, job, now.toISOString());
+        return now;
+      })();
+      return {
+        started, clear,
+        async page<T>(key: string, fetch: () => Promise<T>) {
+          const hit = db.query<{response: string}, [string, string]>(
+            "SELECT response FROM sync_pages WHERE target = ? AND key = ?",
+          ).get(target, key);
+          if (hit) return JSON.parse(hit.response) as T;
+          const response = await fetch();
+          db.query("INSERT OR REPLACE INTO sync_pages VALUES (?, ?, ?)").run(target, key, JSON.stringify(response));
+          return response;
+        },
+      };
+    },
     write: (nodes, fetchedAt) => writePage(nodes, fetchedAt),
     read(targets, window) {
       if (!targets.length) return [];
@@ -164,4 +242,5 @@ export function openStore(path: string): PRStore {
     },
     close: () => db.close(),
   };
+  return store;
 }
