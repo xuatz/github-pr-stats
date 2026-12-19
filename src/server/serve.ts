@@ -148,7 +148,7 @@ function served(path: string, query: ServeQuery, { stored, warnings, explicitSin
 /** The options personal reports take, for both the People table and a person page. */
 const personOptions = (o: HandlerOptions, q: ServeQuery, d: Loaded, now: Date) => ({
   org: d.scope, since: q.since, until: q.until, scope: d.describedScope, includeBots: q.includeBots, now,
-  rubberStamp: o.rubberStamp,
+  rubberStamp: o.rubberStamp, timeZone: o.timeZone,
 });
 
 function overview(o: HandlerOptions, q: ServeQuery, d: Loaded, now: Date): string {

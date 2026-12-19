@@ -46,6 +46,7 @@ const review = (author: string, state: Review["state"], submittedAt: string, isB
 const range = { since: "2026-11-01", until: "2026-11-30" };
 const opts = {
   org: "acme", ...range, scope: "all repos in acme", includeBots: false, now: new Date("2026-12-10T12:00:00Z"),
+  timeZone: "UTC",
 };
 const reportOpts = { scope: "acme", ...range, includeBots: false, now: opts.now, timeZone: "UTC" };
 

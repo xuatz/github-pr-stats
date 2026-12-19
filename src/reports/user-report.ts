@@ -24,6 +24,8 @@ export type UserReportOptions = {
   now: Date;
   /** Thresholds for the PR-level rubber-stamp flag on authored PRs; `DEFAULT_RUBBER_STAMP` if left out. */
   rubberStamp?: RubberStampThresholds;
+  /** IANA time zone for the recap's calendar facts (busiest month, weekday, hour, streak). */
+  timeZone: string;
 };
 
 export type AuthoredPR = {
@@ -169,7 +171,9 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
     const counts = inRange(firstAt);
     const start = waitStart(pr, firstAt);
     const turnaroundHours = counts ? hours(start, firstAt) : null;
-    if (!pr.isBot && !mine[0].isBot) humanReviews.push({ pr, firstReviewAt: firstAt, turnaroundHours });
+    if (!pr.isBot && !mine[0].isBot) {
+      humanReviews.push({ pr, firstReviewAt: firstAt, turnaroundHours, mine, inRange: inRangeReviews });
+    }
     reviewedPRs.push({
       repo: pr.repo, number: pr.number, title: pr.title, url: pr.url, author: pr.author,
       states: inRangeReviews.map((r) => r.state),
@@ -184,7 +188,7 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
   return {
     login: opts.login, org: opts.org, since: opts.since, until: opts.until, scope: opts.scope,
     includeBots, generatedAt: opts.now.toISOString(), rubberStamp,
-    recap: buildRecap(opened, humanReviews),
+    recap: buildRecap(opened, humanReviews, opts.timeZone),
     authored: {
       opened: authoredPRs.length,
       merged: authoredPRs.filter((p) => p.state === "merged").length,

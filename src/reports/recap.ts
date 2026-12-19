@@ -1,14 +1,28 @@
 // Highlights for a personal report (#39). Both lists have already been
 // deduplicated and filtered by their respective dates in buildUserReport.
-import { hours, isReview, median, type PR, waitStart } from "./aggregate.ts";
+import { finalPRSize, hours, isReview, median, type PR, type Review, waitStart } from "./aggregate.ts";
 
 export const MIN_SPEED_PRS = 5;
-type Reviewed = { pr: PR & { author: string }; firstReviewAt: string; turnaroundHours: number | null };
+/** Calendar facts need this many activity events before they say anything. */
+export const MIN_RHYTHM_EVENTS = 10;
+
+type Reviewed = {
+  pr: PR & { author: string };
+  firstReviewAt: string;
+  turnaroundHours: number | null;
+  /** The person's reviews on this PR, ever, in submission order. */
+  mine: Review[];
+  /** The ones submitted in the range. */
+  inRange: Review[];
+};
 
 type Story = Pick<PR, "repo" | "number" | "url" | "title"> & {
   reviewers?: number;
   reviews?: number;
   hoursToMerge?: number;
+  changeRequests?: number;
+  lines?: number;
+  speedrunHours?: number;
 };
 
 type Partner = { login: string; received: number; given: number; medianHours: number };
@@ -19,20 +33,137 @@ function winner(people: Partner[], score: (p: Partner) => number) {
   return first ? { ...first, tied: rest.filter(p => score(p) === score(first)).length } : null;
 }
 
-export function buildRecap(opened: PR[], reviewed: Reviewed[]) {
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/** Calendar date, weekday (0 = Sunday) and hour of a timestamp in `timeZone`. */
+function local(ts: string, timeZone: string) {
+  let fmt = formatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23",
+    });
+    formatters.set(timeZone, fmt);
+  }
+  const p = Object.fromEntries(fmt.formatToParts(new Date(ts)).map(x => [x.type, x.value]));
+  const date = `${p.year}-${p.month}-${p.day}`;
+  return { date, weekday: new Date(`${date}T00:00:00Z`).getUTCDay(), hour: Number(p.hour) % 24 };
+}
+
+const addDays = (date: string, n: number) =>
+  new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+
+/** The longest run of consecutive working days with activity. Weekends neither break nor extend it. */
+function longestStreak(dates: Set<string>) {
+  const workdays = [...dates].filter(d => ![0, 6].includes(new Date(`${d}T00:00:00Z`).getUTCDay())).sort();
+  let best = { days: 0, from: "", to: "" };
+  let run = { days: 0, from: "", to: "" };
+  for (const d of workdays) {
+    const prev = run.to;
+    const next = prev && addDays(prev, new Date(`${prev}T00:00:00Z`).getUTCDay() === 5 ? 3 : 1);
+    run = next === d ? { ...run, days: run.days + 1, to: d } : { days: 1, from: d, to: d };
+    if (run.days > best.days) best = run;
+  }
+  return best;
+}
+
+type Activity = { at: string; pr: string };
+
+function buildRhythm(events: Activity[], timeZone: string) {
+  const byMonth = new Map<string, Set<string>>();
+  const weekdays = Array(7).fill(0), hourly = Array(24).fill(0);
+  const dates = new Set<string>();
+  for (const e of events) {
+    const t = local(e.at, timeZone);
+    const month = t.date.slice(0, 7);
+    byMonth.set(month, (byMonth.get(month) ?? new Set()).add(e.pr));
+    weekdays[t.weekday]++;
+    hourly[t.hour]++;
+    dates.add(t.date);
+  }
+  const total = events.length;
+  const enough = total >= MIN_RHYTHM_EVENTS;
+  const share = (n: number) => n / total;
+
+  const months = [...byMonth].map(([month, prs]) => ({ month, prs: prs.size }))
+    .sort((a, b) => b.prs - a.prs || a.month.localeCompare(b.month));
+  const day = weekdays.map((n, i) => ({ n, i })).sort((a, b) => b.n - a.n || a.i - b.i)[0];
+  const sumHours = (hs: number[]) => hs.reduce((s, h) => s + hourly[h], 0);
+  const night = share(sumHours([22, 23, 0, 1, 2, 3, 4])), early = share(sumHours([5, 6, 7, 8]));
+  const peakHour = hourly.map((n, h) => ({ n, h })).sort((a, b) => b.n - a.n || a.h - b.h)[0].h;
+  const streak = longestStreak(dates);
+
+  return {
+    timeZone,
+    events: total,
+    busiestMonth: months.length >= 3 ? months[0] : null,
+    favouriteDay: enough ? { day: WEEKDAYS[day.i], share: share(day.n) } : null,
+    timeOfDay: !enough ? null
+      : night >= 0.2 ? { kind: "night" as const, share: night, peakHour }
+      : early >= 0.2 ? { kind: "early" as const, share: early, peakHour }
+      : { kind: "day" as const, share: share(hourly[peakHour]), peakHour },
+    streak: streak.days >= 5 ? streak : null,
+  };
+}
+
+export type Persona = { emoji: string; title: string; reason: string };
+
+/**
+ * One playful title from the strongest pattern: each candidate scores how far
+ * it clears its own threshold (1 = just made it), and the highest wins, ties
+ * going to the earlier one. Null when nothing stands out.
+ */
+function persona(s: {
+  opened: number; reviewed: number; firstReviews: number; repos: number; nightShare: number; events: number;
+  additions: number; deletions: number; medianLines: number | null;
+}): Persona | null {
+  const ratio = (a: number, b: number) => (a / b).toFixed(1).replace(/\.0$/, "");
+  const candidates: [score: number, Persona][] = [];
+  const add = (eligible: boolean, score: number, emoji: string, title: string, reason: string) => {
+    if (eligible) candidates.push([score, { emoji, title, reason }]);
+  };
+  add(s.reviewed >= 10 && s.reviewed >= 3 * s.opened, s.opened ? s.reviewed / s.opened / 3 : Infinity,
+    "🛡️", "The Guardian", s.opened
+      ? `You reviewed ${ratio(s.reviewed, s.opened)} PRs for every one you opened.`
+      : `You reviewed ${s.reviewed} PRs.`);
+  add(s.firstReviews >= 10 && s.firstReviews >= s.reviewed / 2, s.firstReviews / s.reviewed / 0.5,
+    "🚒", "The First Responder", `You were first to review ${s.firstReviews} of the ${s.reviewed} PRs you reviewed.`);
+  add(s.events >= 20 && s.nightShare >= 0.25, s.nightShare / 0.25,
+    "🦉", "The Night Owl", `${Math.round(s.nightShare * 100)}% of your activity came between 22:00 and 05:00.`);
+  add(s.opened >= 10 && s.opened >= 2 * s.reviewed, s.reviewed ? s.opened / s.reviewed / 2 : Infinity,
+    "🏗️", "The Builder", `You opened ${s.opened} PRs${s.reviewed ? ` and reviewed ${s.reviewed}` : ""}.`);
+  add(s.deletions >= 500 && s.deletions > s.additions, s.deletions / Math.max(s.additions, 1),
+    "🧹", "The Spring Cleaner", `You deleted ${(s.deletions - s.additions).toLocaleString("en-US")} more lines than you added.`);
+  add(s.repos >= 5, s.repos / 5, "🧭", "The Explorer", `You reviewed code in ${s.repos} repositories.`);
+  add(s.opened >= 10 && s.medianLines !== null && s.medianLines <= 50, 50 / Math.max(s.medianLines ?? 1, 1),
+    "✂️", "The Minimalist", `Your median PR changed ${s.medianLines} lines.`);
+  // The fallback: never outranks a real pattern.
+  add(s.opened >= 5 && s.reviewed >= 5, 0, "⚖️", "The All-Rounder", `You opened ${s.opened} PRs and reviewed ${s.reviewed}.`);
+  return candidates.reduce<[number, Persona] | null>((best, c) => (!best || c[0] > best[0] ? c : best), null)?.[1] ?? null;
+}
+
+export function buildRecap(opened: PR[], reviewed: Reviewed[], timeZone: string) {
   const given = new Map<string, number>();
   const repos = new Set<string>();
-  let rescues = 0;
-  for (const { pr, firstReviewAt, turnaroundHours } of reviewed) {
+  const activity: Activity[] = [];
+  let rescues = 0, firstReviews = 0, raisedTheBar = 0;
+  for (const { pr, firstReviewAt, turnaroundHours, mine, inRange } of reviewed) {
     const author = pr.author.toLowerCase();
     given.set(author, (given.get(author) ?? 0) + 1);
     repos.add(pr.repo.toLowerCase());
-    if (turnaroundHours !== null && turnaroundHours > 24 &&
-        !pr.reviews.some(r => isReview(pr, r, false) && r.submittedAt! < firstReviewAt)) rescues++;
+    const first = turnaroundHours !== null &&
+      !pr.reviews.some(r => isReview(pr, r, false) && r.submittedAt! < firstReviewAt);
+    if (first) firstReviews++;
+    if (first && turnaroundHours > 24) rescues++;
+    // Changes requested, then approved after the update: the approval is what lands in the range.
+    if (inRange.some(a => a.state === "APPROVED" &&
+      mine.some(c => c.state === "CHANGES_REQUESTED" && c.submittedAt! < a.submittedAt!))) raisedTheBar++;
+    for (const r of inRange) activity.push({ at: r.submittedAt!, pr: pr.id });
   }
 
   const received = new Map<string, { login: string; times: number[] }>();
   const records = opened.filter(pr => !pr.isBot).map(pr => {
+    activity.push({ at: pr.createdAt, pr: pr.id });
     const reviews = pr.reviews.filter(r => isReview(pr, r, false))
       .sort((a, b) => a.submittedAt!.localeCompare(b.submittedAt!));
     const seen = new Set<string>();
@@ -44,8 +175,15 @@ export function buildRecap(opened: PR[], reviewed: Reviewed[]) {
       partner.times.push(hours(waitStart(pr, r.submittedAt!), r.submittedAt!));
       received.set(key, partner);
     }
-    return { pr, reviewers: seen.size, reviews: reviews.length,
-      hoursToMerge: pr.mergedAt ? hours(pr.createdAt, pr.mergedAt) : 0 };
+    const merged = !!pr.mergedAt;
+    const hoursToMerge = pr.mergedAt ? hours(pr.createdAt, pr.mergedAt) : 0;
+    return {
+      pr, merged, reviewers: seen.size, reviews: reviews.length, hoursToMerge,
+      changeRequests: merged ? reviews.filter(r => r.state === "CHANGES_REQUESTED").length : 0,
+      lines: merged ? finalPRSize(pr) : 0,
+      // Lower is better, so score the negated time. Only reviewed merges qualify.
+      speedrunHours: merged && seen.size ? -hoursToMerge : -Infinity,
+    };
   });
 
   const partners = [...received].map(([key, { login, times }]) => ({
@@ -54,26 +192,46 @@ export function buildRecap(opened: PR[], reviewed: Reviewed[]) {
 
   // A PR can hold several records. Prefer a different PR on a tie, and
   // combine records on one row when the same PR wins outright.
+  type Metric = "reviewers" | "reviews" | "hoursToMerge" | "changeRequests" | "lines" | "speedrunHours";
   const stories = new Map<string, Story>();
-  function highlight(metric: "reviewers" | "reviews" | "hoursToMerge", minimum: number) {
-    const best = records.filter(r => r[metric] >= minimum).sort((a, b) =>
+  function highlight(metric: Metric, minimum: number) {
+    const best = records.filter(r => Number.isFinite(r[metric]) && r[metric] >= minimum).sort((a, b) =>
       b[metric] - a[metric] || Number(stories.has(a.pr.id)) - Number(stories.has(b.pr.id)) ||
       a.pr.id.localeCompare(b.pr.id))[0];
     if (!best) return;
     const { id, repo, number, url, title } = best.pr;
     const story: Story = stories.get(id) ?? { repo, number, url, title };
-    story[metric] = best[metric];
+    story[metric] = Math.abs(best[metric]);
     stories.set(id, story);
   }
   highlight("reviewers", 2);
   highlight("reviews", 3);
   highlight("hoursToMerge", 48);
+  highlight("changeRequests", 2);
+  highlight("lines", 500);
+  // A speedrun only means something against a few other reviewed merges.
+  if (records.filter(r => r.speedrunHours > -Infinity).length >= 3) highlight("speedrunHours", -Infinity);
+
+  const merged = records.filter(r => r.merged);
+  const code = {
+    merged: merged.length,
+    additions: merged.reduce((s, r) => s + r.pr.additions, 0),
+    deletions: merged.reduce((s, r) => s + r.pr.deletions, 0),
+  };
+  const rhythm = buildRhythm(activity, timeZone);
+  const nightShare = rhythm.timeOfDay?.kind === "night" ? rhythm.timeOfDay.share : 0;
 
   return {
     opened: records.length,
+    reviewed: reviewed.length,
+    persona: persona({
+      opened: records.length, reviewed: reviewed.length, firstReviews, repos: repos.size, nightShare,
+      events: rhythm.events, ...code, medianLines: median(records.map(r => finalPRSize(r.pr))),
+    }),
     mvp: winner(partners.filter(p => p.received >= 2), p => p.received),
     fastest: winner(partners.filter(p => p.received >= MIN_SPEED_PRS), p => -p.medianHours),
     soulmate: winner(partners.filter(p => p.given >= 2 && p.received >= 2), p => Math.min(p.given, p.received)),
-    rescues, authors: given.size, repos: repos.size, stories: [...stories.values()],
+    rescues, firstReviews, raisedTheBar, authors: given.size, repos: repos.size,
+    code, rhythm, stories: [...stories.values()],
   };
 }
