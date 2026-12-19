@@ -404,6 +404,8 @@ const RECAP_CSS = `
 #recap ul{list-style:none;padding:0;margin:0}
 #recap li{padding:8px 0;border-top:1px solid var(--grid)}
 #recap li strong,#recap details{font-size:.85rem}
+#recap h3{margin:20px 0 8px}
+.persona{font-size:1.05rem;margin:0 0 4px}
 `;
 
 const CSS = `
@@ -596,45 +598,97 @@ const tiles = (items: [string, string, string][]) =>
 const prLink = (p: { url: string; repo: string; number: number }) =>
   `<a href="${esc(p.url)}">${esc(p.repo)}#${p.number}</a>`;
 
+const plural = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+const clock = (h: number) => `${String(h).padStart(2, "0")}:00`;
+const monthName = (month: string) =>
+  new Date(`${month}-15T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+const dayName = (date: string) =>
+  new Date(`${date}T00:00:00Z`).toLocaleString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+const duration = (h: number) => h < 1 / 60 ? "under a minute" : h < 1 ? `${Math.round(h * 60)} min` : fmtH(h);
+
+/** The persona line, or "" when nothing stands out. Shared by the person page and the card header. */
+const personaLine = (r: UserReport) => {
+  const p = r.recap.persona;
+  return p ? `<p class="persona"><span aria-hidden="true">${p.emoji}</span> <strong>${esc(p.title)}</strong> · ${esc(p.reason)}</p>` : "";
+};
+
 function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
-  const { mvp, fastest, soulmate, opened, rescues, authors, repos, stories } = r.recap;
-  const cards: string[] = [];
+  const { mvp, fastest, soulmate, opened, reviewed, rescues, firstReviews, raisedTheBar, authors, repos, code, rhythm, stories } =
+    r.recap;
+  const groups: [string, string[]][] = [];
+  let cards: string[] = [];
+  const group = (title: string) => groups.push([title, cards = []]);
   const card = (icon: string, label: string, value: string, detail: string) =>
     cards.push(`<div><dt><span aria-hidden="true">${icon}</span> ${label}</dt><dd><strong>${value}</strong></dd>` +
       `<dd>${detail}</dd></div>`);
   const name = (p: NonNullable<typeof mvp>) => who(p.login, o) +
     (p.tied ? ` <small class="muted">(tied with ${p.tied} more)</small>` : "");
+
+  group("Your people");
   if (mvp) card("🏆", "Your MVP", name(mvp), `Reviewed ${mvp.received} of your ${opened} PRs`);
   if (fastest) {
-    const h = fastest.medianHours;
-    const time = h < 1 / 60 ? "under a minute" : h < 1 ? `${Math.round(h * 60)} min` : fmtH(h);
-    card("⚡", "Speed demon", name(fastest), `Median of ${time} to their first review across ${fastest.received} PRs`);
+    card("⚡", "Speed demon", name(fastest),
+      `Median of ${duration(fastest.medianHours)} to their first review across ${fastest.received} PRs`);
   }
   if (soulmate) card("🤝", "Coding soulmate", name(soulmate),
     `You reviewed ${soulmate.given} of their PRs. They reviewed ${soulmate.received} of yours.`);
-  if (rescues) card("🛟", "To the rescue", `${rescues} PR${rescues === 1 ? "" : "s"}`,
+
+  group("Your reviews");
+  if (firstReviews >= 3) card("🚨", "First on the scene", plural(firstReviews, "PR"),
+    `You gave the first review on ${firstReviews} of the ${reviewed} PRs you reviewed.`);
+  if (rescues) card("🛟", "To the rescue", plural(rescues, "PR"),
     "You gave the first review after a wait of more than 24 hours.");
-  if (authors > 1 || repos > 1) card("🌍", "Review passport", `${authors} author${authors === 1 ? "" : "s"}`,
+  if (raisedTheBar) card("🎯", "Raised the bar", plural(raisedTheBar, "PR"),
+    "You requested changes, then approved the update.");
+  if (authors > 1 || repos > 1) card("🌍", "Review passport", plural(authors, "author"),
     `You reviewed their code across ${repos === 1 ? "1 repository" : `${repos} repositories`}.`);
-  if (!cards.length && !stories.length) return "";
+
+  group("Your rhythm");
+  if (rhythm.busiestMonth) card("📅", "Busiest month", esc(monthName(rhythm.busiestMonth.month)),
+    `You opened or reviewed ${plural(rhythm.busiestMonth.prs, "PR")}.`);
+  if (rhythm.favouriteDay) card("🗓️", "Favourite day", rhythm.favouriteDay.day,
+    `${pct(rhythm.favouriteDay.share)} of your activity landed on a ${rhythm.favouriteDay.day}.`);
+  const t = rhythm.timeOfDay;
+  if (t?.kind === "night") card("🦉", "Night owl", pct(t.share), "of your activity came between 22:00 and 05:00.");
+  else if (t?.kind === "early") card("🐦", "Early bird", pct(t.share), "of your activity came between 05:00 and 09:00.");
+  else if (t) card("☀️", "Peak hour", `${clock(t.peakHour)}–${clock((t.peakHour + 1) % 24)}`,
+    `${pct(t.share)} of your activity came in this hour.`);
+  if (rhythm.streak) card("🔥", "Longest streak", plural(rhythm.streak.days, "working day"),
+    `In a row with a PR opened or reviewed, ${esc(dayName(rhythm.streak.from))} to ${esc(dayName(rhythm.streak.to))}.`);
+
+  group("Your code");
+  if (code.merged >= 3) {
+    const cleaner = code.deletions > code.additions;
+    card(cleaner ? "🧹" : "✍️", cleaner ? "Spring cleaner" : "Code footprint",
+      `+${code.additions.toLocaleString("en-US")} / −${code.deletions.toLocaleString("en-US")}`,
+      `Lines added and removed across ${plural(code.merged, "merged PR")}.`);
+  }
 
   const rows = stories.map(p => {
     const records = [
       p.reviewers && `Biggest crowd · ${p.reviewers} reviewers`,
       p.reviews && `Most reviews · ${p.reviews} submitted`,
       p.hoursToMerge && `Longest journey · ${fmtH(p.hoursToMerge)} to merge`,
+      p.changeRequests && `Comeback · merged after ${p.changeRequests} change requests`,
+      p.lines && `Heavyweight · ${p.lines.toLocaleString("en-US")} lines`,
+      p.speedrunHours !== undefined && `Speedrun · reviewed and merged in ${duration(p.speedrunHours)}`,
     ].filter(Boolean);
     return `<li><strong>${records.join(" &nbsp; / &nbsp; ")}</strong><br>${prLink(p)} ${esc(p.title)}</li>`;
   });
-  const highlights = `<section id="recap"><h2>Your review recap</h2>` +
-    (cards.length ? `<dl class="awards">${cards.join("")}</dl>` : "") +
+  const filled = groups.filter(([, c]) => c.length);
+  if (!filled.length && !rows.length) return "";
+
+  const highlights = `<section id="recap"><h2>Your review recap</h2>` + (standalone ? "" : personaLine(r)) +
+    filled.map(([title, c]) => `<h3>${title}</h3><dl class="awards">${c.join("")}</dl>`).join("") +
     (rows.length ? `<h3>PR hall of fame</h3><ul>${rows.join("")}</ul>` : "");
   if (standalone) return highlights + "</section>";
   return highlights + `<details><summary>How the highlights work</summary><p>Only people count here, even when bots are included elsewhere. ` +
     `We count PRs you opened in this period and reviews you submitted in this period, including on older PRs. ` +
     `Each partnership counts distinct PRs. Coding soulmate uses the smaller of the two counts. ` +
     `Speed demon compares reviewers with at least ${MIN_SPEED_PRS} PRs, timed from ready for review or creation, ` +
-    `including any time before a review was requested.</p></details></section>`;
+    `including any time before a review was requested. Rhythm facts use ${esc(rhythm.timeZone)} and count each PR ` +
+    `opened and each review submitted; a streak skips weekends. Line counts are each merged PR's final size, ` +
+    `generated files included.</p></details></section>`;
 }
 
 /**
@@ -772,9 +826,10 @@ a{color:#3149aa}footer{padding-top:20px;padding-bottom:20px;border-top:1px solid
 </style></head>
 <body><main><header><small>${title}</small><h1>@${esc(r.login)}</h1>
 <p>${esc(r.since)} to ${esc(r.until)}</p>
+${personaLine(r)}
 <dl class="totals">${stats.map(([n, label]) => `<div><dt>${label}</dt><dd>${n}</dd></div>`).join("")}</dl></header>
 ${reviewRecap(r, {}, true)}
-<footer>${esc(r.scope)} · Counts PRs opened and reviews submitted in this period. Bots excluded.</footer>
+<footer>${esc(r.scope)} · Counts PRs opened and reviews submitted in this period. Bots excluded. Times in ${esc(r.recap.rhythm.timeZone)}.</footer>
 </main></body></html>
 `;
 }

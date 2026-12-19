@@ -595,6 +595,7 @@ if (import.meta.main && !args.user) {
     includeBots: args["include-bots"],
     now: new Date(),
     rubberStamp,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
   const people = buildPeople(allPRs, personOptions);
   if (args.cards) {
@@ -738,6 +739,7 @@ async function runUserReport(o: {
     includeBots: o.includeBots,
     now: new Date(),
     rubberStamp,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
   const report = buildUserReport(prs, personOptions);
   printUserReport(report);

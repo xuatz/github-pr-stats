@@ -2,7 +2,7 @@
 // and the full report (#31), which builds one per person with buildUserReport().
 import { describe, expect, test } from "bun:test";
 import type { PR, Review } from "./aggregate.ts";
-import { renderUserHtml } from "../output/html.ts";
+import { renderCardHtml, renderUserHtml } from "../output/html.ts";
 import { buildUserReport, describeScope, type UserReportOptions } from "./user-report.ts";
 
 // PRs in the shape searchPRs() builds, as in aggregate.test.ts.
@@ -40,7 +40,7 @@ function review(author: string, state: Review["state"], submittedAt: string | nu
 
 const opts: UserReportOptions = {
   login: "alice", org: "acme", since: "2026-11-01", until: "2026-11-30", scope: "all repos in acme",
-  includeBots: false, now: new Date("2026-12-10T12:00:00Z"),
+  includeBots: false, now: new Date("2026-12-10T12:00:00Z"), timeZone: "UTC",
 };
 const build = (prs: PR[], o: Partial<UserReportOptions> = {}) => buildUserReport(prs, { ...opts, ...o });
 
@@ -303,6 +303,81 @@ describe("personal review recap", () => {
     expect(html).toContain("2 reviewers");
     expect(html).toContain("3 submitted");
     expect(html).toContain("10.0d to merge");
+  });
+
+  test("first on the scene and raised the bar count the person's own review stories", () => {
+    const r = build([
+      pr("bob", { reviews: [review("alice", "COMMENTED", "2026-11-03T10:00:00Z")] }),
+      pr("bob", { reviews: [review("dan", "COMMENTED", "2026-11-02T10:00:00Z"), review("alice", "APPROVED", "2026-11-03T10:00:00Z")] }),
+      // Changes requested before the range, approved in it: raised the bar, but not a first review in range.
+      pr("carol", { createdAt: "2026-10-28T09:00:00Z", reviews: [
+        review("alice", "CHANGES_REQUESTED", "2026-10-30T10:00:00Z"), review("alice", "APPROVED", "2026-11-03T10:00:00Z"),
+      ] }),
+      pr("carol", { reviews: [
+        review("alice", "APPROVED", "2026-11-03T10:00:00Z"), review("alice", "CHANGES_REQUESTED", "2026-11-04T10:00:00Z"),
+      ] }),
+      pr("dan", { reviews: [review("alice", "CHANGES_REQUESTED", "2026-11-03T10:00:00Z")] }),
+    ]);
+    expect(r.recap).toMatchObject({ reviewed: 5, firstReviews: 3, raisedTheBar: 1 });
+    const html = renderUserHtml(r);
+    expect(html).toContain("You gave the first review on 3 of the 5 PRs you reviewed.");
+    expect(html).toContain("Raised the bar");
+  });
+
+  test("hall of fame adds comebacks, heavyweights and a speedrun among reviewed merges", () => {
+    const merged = (createdAt: string, mergedAt: string, reviews: Review[], fields: Partial<PR> = {}) =>
+      pr("alice", { createdAt, mergedAt, state: "MERGED", reviews, ...fields });
+    const ok = (at: string) => review("bob", "APPROVED", at);
+    const comeback = merged("2026-11-02T09:00:00Z", "2026-11-03T09:00:00Z", [
+      review("bob", "CHANGES_REQUESTED", "2026-11-02T10:00:00Z"),
+      review("bob", "CHANGES_REQUESTED", "2026-11-02T12:00:00Z"), ok("2026-11-02T14:00:00Z"),
+    ]);
+    const heavy = merged("2026-11-04T09:00:00Z", "2026-11-04T19:00:00Z", [ok("2026-11-04T10:00:00Z")],
+      { additions: 900, deletions: 100 });
+    const quick = merged("2026-11-05T09:00:00Z", "2026-11-05T09:30:00Z", [ok("2026-11-05T09:10:00Z")]);
+    const unreviewed = merged("2026-11-06T09:00:00Z", "2026-11-06T09:01:00Z", []);
+
+    const recap = (prs: PR[]) => renderUserHtml(build(prs)).split('<section id="authored">')[0];
+    const html = recap([comeback, heavy, quick, unreviewed]);
+    expect(html).toContain("Comeback · merged after 2 change requests");
+    expect(html).toContain("Heavyweight · 1,000 lines");
+    expect(html).toContain("Speedrun · reviewed and merged in 30 min");
+    expect(html).not.toContain(unreviewed.url);
+    // Two reviewed merges are too few for a speedrun to mean anything.
+    expect(recap([comeback, quick, unreviewed])).not.toContain("Speedrun");
+  });
+
+  test("rhythm facts use the chosen time zone", () => {
+    // Thursday 15:00 UTC is Friday midnight in Tokyo.
+    const prs = Array.from({ length: 10 }, () => pr("alice", { createdAt: "2026-11-05T15:00:00Z" }));
+    expect(build(prs).recap.rhythm).toMatchObject({
+      favouriteDay: { day: "Thursday", share: 1 }, timeOfDay: { kind: "day", peakHour: 15 },
+    });
+    expect(build(prs, { timeZone: "Asia/Tokyo" }).recap.rhythm).toMatchObject({
+      favouriteDay: { day: "Friday", share: 1 }, timeOfDay: { kind: "night", share: 1 },
+    });
+  });
+
+  test("a streak runs over weekends but breaks on a quiet working day, and the busiest month needs three months", () => {
+    const days = ["2026-09-15", "2026-10-15", "2026-11-05", "2026-11-06", "2026-11-09", "2026-11-10", "2026-11-11",
+      "2026-11-13", "2026-11-13"];
+    const prs = days.map((d) => pr("alice", { createdAt: `${d}T09:00:00Z` }));
+    const { rhythm } = build(prs, { since: "2026-09-01" }).recap;
+    expect(rhythm.streak).toEqual({ days: 5, from: "2026-11-05", to: "2026-11-11" });
+    expect(rhythm.busiestMonth).toEqual({ month: "2026-11", prs: 7 });
+    expect(build(prs.slice(2)).recap.rhythm.busiestMonth).toBeNull();
+  });
+
+  test("the card leads with a persona from the strongest pattern and names the time zone", () => {
+    // Reviews across five repos would also make an Explorer; the review ratio wins.
+    const reviewed = Array.from({ length: 10 }, (_, i) => pr(`dev${i}`, {
+      repo: `repo${i % 5}`, reviews: [review("alice", "APPROVED", "2026-11-03T10:00:00Z")],
+    }));
+    const r = build([...reviewed, pr("alice")], { timeZone: "Asia/Tokyo" });
+    expect(r.recap.persona).toMatchObject({ title: "The Guardian", reason: "You reviewed 10 PRs for every one you opened." });
+    const card = renderCardHtml(r);
+    expect(card.split("</header>")[0]).toContain("The Guardian");
+    expect(card).toContain("Times in Asia/Tokyo.");
   });
 
   test("a single routine review doesn't get an award", () => {
