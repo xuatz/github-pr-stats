@@ -17,6 +17,7 @@ bun run stats --my-repos                                # repos you authored or 
 bun run stats --my-repos --org my-org                   # ...only those in my-org
 bun run stats --org my-org --offline                    # report from the PR store, no sync
 bun run stats --help
+bun run serve                                           # browse the PR store at http://localhost:4319
 ```
 
 ### Scope
@@ -131,6 +132,18 @@ It prints these tables, then the [People](#people) table: PR authors, unreviewed
 - Approvers: the per-reviewer table of possible rubber stamps, leading and follow-on approvals, described under [Rubber-stamp approvers](#rubber-stamp-approvers).
 - Open PRs older than three weeks, measured to the end of `--until` or to now, whichever is earlier. A PR's state is its state now, so with a past `--until` a PR merged since then is not listed.
 - People: the summary table and a collapsed section per person, described under [People](#people).
+
+### Report server (`bun run serve`)
+
+`bun run serve` starts a local web server that shows Reports from the [PR store](#pr-store) in your browser, at `http://localhost:4319`. It listens on 127.0.0.1 only and answers only requests addressed to `localhost`, `127.0.0.1` or `[::1]`, so another web page can't read it by pointing its own domain at your machine. It never talks to GitHub and needs no token: run `bun run stats` to sync the store first, and again to refresh it. See [ADR 0002](../docs/adr/0002-report-server.md).
+
+- **Overview** (`/`): the same sections as the [HTML report](#html-report), computed for each page request. The People table links to a page per person instead of a collapsed section per person, so the page stays small.
+- **Person** (`/person/<login>`): that person's report, as with `--user`. In the reviews table, each PR they gave a possible rubber-stamp approval on is marked, as it now is in `--html` too (`approval` on each reviewed PR in `--json`: `rubber-stamp`, `leading`, `follow-on` or null).
+- **Filters**: a form at the top of every page sets the date range (default the last 90 days), the [Sync targets](#pr-store) (default every stored one), repos, authors and whether bots count, as in `--since`, `--until`, `--repo`, `--author` and `--include-bots`. Repo names, reviewers and authors link to the filtered overview or their person page, keeping the other filters. Filters are in the URL, so a page can be bookmarked or reloaded. A person page has no author filter: like `--user`, it shows the PRs that person authored or reviewed. `--team` isn't offered, because team membership comes from GitHub and isn't stored.
+- **Sorting**: click a table header to sort by that column, and click again to reverse. This is the only script on the page.
+- **Freshness**: each page says "Data as of" the oldest last sync of its targets, and warns, with the `bun run stats` command to run, when the date range starts before a target's coverage or a target was stored with an older search query.
+
+Options: `--port <n>` (default 4319), `--store <path>`, `--rubber-stamp-min-lines <n>` and `--rubber-stamp-max-hours <h>`, as for `bun run stats`. `--html` stays the single-file report to share.
 
 ### PR size
 
