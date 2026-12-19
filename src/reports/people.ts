@@ -4,7 +4,7 @@
 // from #27 out of the PRs the run already fetched: no per-person searches.
 
 import { countedPRs, isReview, type PR } from "./aggregate.ts";
-import { dayWindow } from "./search-range.ts";
+import { dayWindow } from "../github/search-range.ts";
 import { buildUserReport, type UserReport, type UserReportOptions } from "./user-report.ts";
 
 /**

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "github-pr-stats-v1",
+      "name": "github-pr-stats",
       "dependencies": {
         "octokit": "4.0.2",
       },

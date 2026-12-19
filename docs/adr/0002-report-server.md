@@ -12,7 +12,7 @@ The `--html` **Report** is a static file with no scripts. At org scale it is 2.5
 
 ## Decision
 
-`bun run serve` (`v1/serve.ts`) is a **Report server** (see `GLOSSARY.md`).
+`bun run serve` (`src/server/serve.ts`) is a **Report server** (see `GLOSSARY.md`).
 
 - **Server-rendered**: `Bun.serve` computes each page from the store per request with the existing pure functions (`buildReport`, `buildPeople`, `buildUserReport`) and renders it with `html.ts`. There's no JSON API, client app or build step. Filters are a plain GET form and links, so every page is a URL. A `served` render option adds person and repo links, the filter form and a short inline script that sorts tables. Without that option, `--html` stays the shareable single-file report, unchanged except that person review tables, there too, mark each PR the person gave a possible rubber-stamp approval on. Person links drop the author filter: a person's page picks their PRs itself, as `--user` does.
 - **Store only**: it never syncs or calls GitHub, and needs no token. `bun stats` refreshes the store. Pages show "Data as of" and the same coverage warnings as `--offline`, naming the `bun stats` command to run. Team membership isn't stored, so there is no team filter.

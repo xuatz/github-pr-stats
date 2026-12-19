@@ -1,10 +1,10 @@
 // Consumer: main.ts, which syncs every Sync target in scope before reading a report from the store.
 import { describe, expect, test } from "bun:test";
-import { type RawPullRequest, SEARCH_QUERY_VERSION } from "./pr-node.ts";
-import type { SearchWindow, WindowField } from "./search-range.ts";
+import { type RawPullRequest, SEARCH_QUERY_VERSION } from "../github/pr-node.ts";
+import type { SearchWindow, WindowField } from "../github/search-range.ts";
 import { openStore, type PRStore, type SyncTarget } from "./store.ts";
 import { longestSyncQuery, offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./sync.ts";
-import { rawPR } from "./test-fixtures.ts";
+import { rawPR } from "../github/test-fixtures.ts";
 
 const window = { from: "2000-01-01T00:00:00Z", to: "2100-01-01T00:00:00Z" };
 

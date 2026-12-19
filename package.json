@@ -1,5 +1,5 @@
 {
-  "name": "github-pr-stats-v1",
+  "name": "github-pr-stats",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.5",
@@ -7,8 +7,8 @@
     "bun": ">=1.4.5"
   },
   "scripts": {
-    "stats": "bun main.ts",
-    "serve": "bun serve.ts",
+    "stats": "bun src/main.ts",
+    "serve": "bun src/server/serve.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

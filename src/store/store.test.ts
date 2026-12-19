@@ -1,6 +1,6 @@
 // Consumer: main.ts (reads PRs for a report) and sync.ts (writes them and records coverage).
 import { describe, expect, test } from "bun:test";
-import { rawPR } from "./test-fixtures.ts";
+import { rawPR } from "../github/test-fixtures.ts";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";

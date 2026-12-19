@@ -1,4 +1,4 @@
-## GitHub PR review stats
+# GitHub PR review stats
 
 Who opens PRs and who reviews them, for PRs created in a date window. By default a run prints the team report followed by a [People](#people) section with a row for everyone involved; `--user <login>` prints one person's report instead.
 
@@ -20,7 +20,7 @@ bun run stats --help
 bun run serve                                           # browse the PR store at http://localhost:4319
 ```
 
-### Scope
+## Scope
 
 The scope is which accounts' repos are searched. The script picks it in this order, and the first that applies wins:
 
@@ -39,7 +39,7 @@ When the scope covers more than one owner, repos are named `owner/name` everywhe
 
 `--repo` and `--exclude-repo` take `owner/name`, whose owner must be in the scope. A bare name works when the scope has one owner, and is an error when it has several. `--team` needs a scope of exactly one org: several owners, or only your personal repos, is an error.
 
-### People
+## People
 
 With no `--user`, the output is the team report plus a **People** section: a personal report (the same one as [`--user`](#personal-report---user), built with `buildUserReport()`) for everyone involved. There's no flag for it; it's the default.
 
@@ -56,7 +56,7 @@ These older PRs count only toward people's review sections. The team tables, hea
 
 Measured scale (a real run, December 2026): one org with 5,594 PRs created over 90 days, plus 245 older PRs, and 118 involved people. Fetched straight from GitHub (before the PR store), that took 126 search requests and about 21 minutes with an empty cache, because each page of 50 PRs with their reviews and comments takes GitHub 5–20 seconds. It used under 500 of the hourly 5,000 GraphQL points. A rerun within the hour came entirely from the cache in under a second. The HTML report was 2.5 MB and the `--json` file 12 MB.
 
-### Personal report (`--user`)
+## Personal report (`--user`)
 
 `--user <login>` prints a personal report for one person instead of the team report, in the console, in `--html` and in `--json`. The scope works as usual (see [Scope](#scope): `--org`, `--all-orgs`, `--personal`, `GITHUB_PR_STATS_ORG`, `--my-repos`, plus `--repo`, `--exclude-repo`, `--since`, `--until`, `--include-bots`). `--team`, `--author` and `--exclude-author` pick authors for the team report, so they can't be combined with `--user`: the script exits with an error and the help text. The login is matched case-insensitively.
 
@@ -71,9 +71,9 @@ The reviews section counts the person's possible rubber-stamp approvals, leading
 
 It syncs the scope into the [PR store](#pr-store) like the team report, then reads the person's PRs created in the range and the PRs they reviewed that were updated since `--since`. A PR's last update is never earlier than any review on it, so every review submitted since `--since` is on one of those. With `--json`, the report gets the same `store` field as the team report.
 
-`--json` writes the report as built by `buildUserReport()` in `user-report.ts`: `{ login, org, since, until, scope, includeBots, generatedAt, rubberStamp, recap, authored: { opened, merged, medianHoursToFirstReview, prs: [...] }, reviews: { prsReviewed, byState: { approved, changesRequested, commented, dismissed }, medianTurnaroundHours, leadingApprovals, followOnApprovals, prs: [...] } }`. `rubberStamp` holds the thresholds behind the authored PRs' flag.
+`--json` writes the report as built by `buildUserReport()` in [`user-report.ts`](../src/reports/user-report.ts): `{ login, org, since, until, scope, includeBots, generatedAt, rubberStamp, recap, authored: { opened, merged, medianHoursToFirstReview, prs: [...] }, reviews: { prsReviewed, byState: { approved, changesRequested, commented, dismissed }, medianTurnaroundHours, leadingApprovals, followOnApprovals, prs: [...] } }`. `rubberStamp` holds the thresholds behind the authored PRs' flag.
 
-### Personal highlights and shareable cards
+## Personal highlights and shareable cards
 
 The person page and `--user --html` show a review recap above the detailed tables. The personal JSON includes the same highlights under `recap`. Bots are always excluded from highlights and cards.
 
@@ -82,7 +82,7 @@ The person page and `--user --html` show a review recap above the detailed table
 - **To the rescue** counts first human reviews you gave after more than 24 hours of waiting. **Review passport** shows how many authors and repos you reviewed when either count exceeds one. Reviews you give count by submission date, even on older PRs.
 - **PR hall of fame** links your PRs with the most distinct reviewers (at least two), most submitted reviews (at least three) and longest time from opening to merge (at least two days). A PR that holds multiple records appears once.
 
-Use `--cards` to write a separate, self-contained HTML file per active person. For example, from `v1/`:
+Use `--cards` to write a separate, self-contained HTML file per active person. Run these examples from the repository root.
 
 ```sh
 bun run stats --org my-org --team my-team --since 2026-01-01 --until 2026-12-31 --cards ~/pr-cards/2026
@@ -93,7 +93,7 @@ For cards, `--team` and `--author` select recipients. Their reviews of other aut
 
 Share the individual files with their recipients. Cards include totals, collaborator names and selected PR titles and links. They omit detailed tables and rubber-stamp flags. Nothing is sent or published.
 
-### Your active repos (`--my-repos`)
+## Your active repos (`--my-repos`)
 
 `--my-repos` reports only on the repos you're active in. Before the main fetch it runs two searches over the date range: PRs you authored (`is:pr author:<you>`) and PRs you reviewed (`is:pr reviewed-by:<you>`). The distinct `owner/name` repos from both become the scope, as if you had passed `--repo owner/name` for each one. It prints how many repos it found and the first 10 before fetching. If you authored or reviewed no PR in the range, it stops with a message saying so instead of running an empty report.
 
@@ -104,7 +104,7 @@ Share the individual files with their recipients. Cards include totals, collabor
 - It can't be combined with `--repo`.
 - The two searches fetch only each PR's repo (100 per page), are split by date like the main search, and are cached like every other response.
 
-### PR store
+## PR store
 
 Runs read from a local **PR store**: raw PRs fetched from GitHub and kept between runs, in SQLite at `$XDG_DATA_HOME/github-pr-stats/store.sqlite`, or `~/.local/share/github-pr-stats/store.sqlite` when `XDG_DATA_HOME` isn't set (on macOS too). `--store <path>` uses another file. Nothing is ever pruned; deleting the file is the reset. See [ADR 0001](../docs/adr/0001-pr-store.md) for why.
 
@@ -124,7 +124,7 @@ Each run prints a line per target, such as `org:my-org: 37 PRs updated since 202
 - `--offline` skips the sync and reports from what's stored, warning about each target that was never synced, doesn't cover `--since`, or was stored with an older query.
 - `--resync` deletes the stored PRs of the targets in scope and fetches them again from where their coverage starts. Like `--no-cache`, it skips cached responses, so it really asks GitHub again. Otherwise a PR deleted on GitHub, or moved to another owner, stays in the store as it was.
 
-### Response cache
+## Response cache
 
 Underneath the PR store, each raw GitHub response (every GraphQL search page the sync makes, the team member list for `--team`, your org list and the `--my-repos` searches) is saved as one JSON file in `$XDG_CACHE_HOME/github-pr-stats/`, or `~/.cache/github-pr-stats/` when `XDG_CACHE_HOME` isn't set. A rerun within an hour of the same request reuses the saved response instead of asking GitHub again, so rerunning over the same date range is quick and doesn't use up the rate limit. The cache is per user, so it is shared across checkouts and worktrees.
 
@@ -139,7 +139,7 @@ When some responses came from the cache, the script says how many, and the Graph
 
 It prints these tables, then the [People](#people) table: PR authors, unreviewed PRs by what happened instead (comments from others, self-merged, merged by someone else, draft, open, closed), reviewers, the most common author → reviewer pairs, PR size, approvers (possible rubber stamps, leading and follow-on approvals per reviewer), and repo review health. `--json` also writes the raw PRs with their reviews, plus the size stats (`sizes`), the PRs whose first approval was a possible rubber stamp (`rubberStamps`), the approvers table (`approvers`), repo health (`repos`) and each person's report (`users`).
 
-### HTML report
+## HTML report
 
 `--html <path>` writes a report as one self-contained HTML file: no scripts, fonts or external data, charts drawn as inline SVG, and a light or dark color scheme that follows the viewer's system setting. It can be used together with `--json`. Its sections:
 
@@ -155,7 +155,7 @@ It prints these tables, then the [People](#people) table: PR authors, unreviewed
 - Open PRs older than three weeks, measured to the end of `--until` or to now, whichever is earlier. A PR's state is its state now, so with a past `--until` a PR merged since then is not listed.
 - People: the summary table and a collapsed section per person, described under [People](#people).
 
-### Report server (`bun run serve`)
+## Report server (`bun run serve`)
 
 `bun run serve` starts a local web server that shows Reports from the [PR store](#pr-store) in your browser, at `http://localhost:4319`. It listens on 127.0.0.1 only and answers only requests addressed to `localhost`, `127.0.0.1` or `[::1]`, so another web page can't read it by pointing its own domain at your machine. It never talks to GitHub and needs no token: run `bun run stats` to sync the store first, and again to refresh it. See [ADR 0002](../docs/adr/0002-report-server.md).
 
@@ -167,7 +167,7 @@ It prints these tables, then the [People](#people) table: PR authors, unreviewed
 
 Options: `--port <n>` (default 4319), `--store <path>`, `--rubber-stamp-min-lines <n>` and `--rubber-stamp-max-hours <h>`, as for `bun run stats`. `--html` stays the single-file report to share.
 
-### PR size
+## PR size
 
 Size is lines changed: additions + deletions. It is the final PR size, as the PR stands when the script runs, not the size when it was reviewed or approved (which commit a review was made on isn't fetched). The script reports each author's median PR size, and for each size bucket the PR count, the median time to first review, the number of approved PRs, the median time to first approval and the median time to merge:
 
@@ -178,11 +178,11 @@ Size is lines changed: additions + deletions. It is the final PR size, as the PR
 | L      | 251–1000      |
 | XL     | 1001+         |
 
-The buckets are `SIZE_BUCKETS` in `aggregate.ts`.
+The buckets are `SIZE_BUCKETS` in [`aggregate.ts`](../src/reports/aggregate.ts).
 
 Time to first approval is the time to the first review in state approved by someone other than the author, with the same clock as time to first review: from ready for review, or from creation for a PR opened ready or approved while still a draft. Comments and change requests before it don't stop the clock. Bot approvals count only with `--include-bots`.
 
-### Rubber-stamp approvers
+## Rubber-stamp approvers
 
 This table shows who is potentially giving out rubber-stamp approvals, and who mostly approves PRs that someone else had already approved properly. Each PR's approvals are taken in the order they were submitted, and each one lands in exactly one group:
 
@@ -203,9 +203,9 @@ The console and HTML don't list the individual PRs. `--json` keeps the PRs whose
 
 Known limitation: which commit an approval was made on isn't fetched, so an approval given after new commits were pushed still counts as a follow-on, even though it looked at code the earlier approval didn't.
 
-### Repo review health
+## Repo review health
 
-One row per repo, with these flags (thresholds are constants in `aggregate.ts`):
+One row per repo, with these flags (thresholds are constants in [`aggregate.ts`](../src/reports/aggregate.ts)):
 
 - `mostly-unreviewed`: more than half of the repo's merged PRs are unreviewed PRs (no review by anyone but the author). Branch protection may be missing.
 - `top-reviewer-majority`: one reviewer has more than half of the repo's reviews (bus factor). A reviewer counts once per PR, as in the reviewers table.

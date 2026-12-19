@@ -1,7 +1,7 @@
 // Consumer of everything here: the `--html` report (html.ts renders these values).
 import { describe, expect, test } from "bun:test";
 import type { PR, Review } from "./aggregate.ts";
-import { renderHtml } from "./html.ts";
+import { renderHtml } from "../output/html.ts";
 import {
   buildReport, reportAsOf, reviewerLoad, reviewHourOfDay, reviewPairs, staleOpenPRs, ttfrHistogram,
   weeklySeries,

@@ -5,12 +5,12 @@
 // (#34, serve.ts) renders the same pages with `served` links, a filter form
 // and a small table-sorting script.
 
-import { followOnShare, median, rubberStampShare, SIZE_BUCKETS, sortedApprovers } from "./aggregate.ts";
-import { MIN_SPEED_PRS } from "./recap.ts";
-import type { Seasonality } from "./seasonality.ts";
-import type { People } from "./people.ts";
-import { type Report, STALE_OPEN_DAYS } from "./report.ts";
-import { STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
+import { followOnShare, median, rubberStampShare, SIZE_BUCKETS, sortedApprovers } from "../reports/aggregate.ts";
+import { MIN_SPEED_PRS } from "../reports/recap.ts";
+import type { Seasonality } from "../reports/seasonality.ts";
+import type { People } from "../reports/people.ts";
+import { type Report, STALE_OPEN_DAYS } from "../reports/report.ts";
+import { STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "../reports/user-report.ts";
 
 export const esc = (s: unknown) =>
   String(s).replace(/[&<>"']/g, (c) =>

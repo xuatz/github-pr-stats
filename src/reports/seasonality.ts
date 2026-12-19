@@ -1,7 +1,7 @@
 import { countedPRs, isReview, type PR } from "./aggregate.ts";
-import { toPR, type RawPullRequest } from "./pr-node.ts";
-import { dayWindow } from "./search-range.ts";
-import type { PRStore, SyncTarget } from "./store.ts";
+import { toPR, type RawPullRequest } from "../github/pr-node.ts";
+import { dayWindow } from "../github/search-range.ts";
+import type { PRStore, SyncTarget } from "../store/store.ts";
 
 const DAY = 86400_000;
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);

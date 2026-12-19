@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { renderCardHtml } from "./html.ts";
-import { buildPeople } from "./people.ts";
-import type { PR } from "./aggregate.ts";
-import type { UserReportOptions } from "./user-report.ts";
+import { buildPeople } from "../reports/people.ts";
+import type { PR } from "../reports/aggregate.ts";
+import type { UserReportOptions } from "../reports/user-report.ts";
 
 /** --team and --author select recipients. Keep reviews on other authors' PRs. */
 export async function writeCards(dir: string, prs: PR[], opts: Omit<UserReportOptions, "login">,

@@ -2,7 +2,7 @@
 // and the full report (#31), which builds one per person with buildUserReport().
 import { describe, expect, test } from "bun:test";
 import type { PR, Review } from "./aggregate.ts";
-import { renderUserHtml } from "./html.ts";
+import { renderUserHtml } from "../output/html.ts";
 import { buildUserReport, describeScope, type UserReportOptions } from "./user-report.ts";
 
 // PRs in the shape searchPRs() builds, as in aggregate.test.ts.
@@ -228,8 +228,8 @@ describe("--user flag conflicts", () => {
     test(`--user with ${extra[0]} exits with an error and the help text`, () => {
       // Validation runs before the token is read, so this never reaches GitHub.
       const out = Bun.spawnSync(
-        ["bun", "main.ts", "--org", "acme", "--user", "alice", ...extra],
-        { cwd: import.meta.dir, env: { ...process.env, GITHUB_TOKEN: "unused" } },
+        ["bun", "run", "stats", "--org", "acme", "--user", "alice", ...extra],
+        { cwd: `${import.meta.dir}/../..`, env: { ...process.env, GITHUB_TOKEN: "unused" } },
       );
       expect(out.exitCode).toBe(1);
       expect(out.stderr.toString()).toContain(`--user can't be combined with ${extra[0]}`);

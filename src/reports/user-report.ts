@@ -9,7 +9,7 @@ import {
   isReview, isRubberStamp, median, type PR, type Review, type RubberStampThresholds, waitStart,
 } from "./aggregate.ts";
 import { buildRecap } from "./recap.ts";
-import { dayWindow } from "./search-range.ts";
+import { dayWindow } from "../github/search-range.ts";
 
 export type UserReportOptions = {
   /** The person the report is about. Matched case-insensitively, as GitHub does. */

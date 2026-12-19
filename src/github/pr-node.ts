@@ -3,7 +3,7 @@
 // a `PR` when it is read, so per-run choices (the repo label) stay in code.
 
 import { createHash } from "node:crypto";
-import type { PR, Review } from "./aggregate.ts";
+import type { PR, Review } from "../reports/aggregate.ts";
 
 export const SEARCH_QUERY = `
 query ($q: String!, $cursor: String, $first: Int!) {
