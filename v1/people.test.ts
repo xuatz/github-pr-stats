@@ -1,6 +1,10 @@
 // Consumer: main.ts's default run (no --user), the full report of #31: the
 // team report plus a People section (console, --html, --json).
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeCards } from "./cards.ts";
 import { aggregate, type PR, type Review } from "./aggregate.ts";
 import { renderHtml } from "./html.ts";
 import { buildPeople, byActivity, involvedUsers, type PersonSummary, prsCreatedInRange } from "./people.ts";
@@ -219,4 +223,30 @@ describe("JSON users", () => {
     }
     expect(json.users.alice.reviews.prsReviewed).toBe(1); // on bob's older PR
   });
+});
+
+// Consumer: main.ts --team <slug> --cards <dir>, shared one file at a time.
+test("cards go only to active recipients, including reviewers of other teams' work, without detailed flags", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pr-cards-"));
+  try {
+    const otherTeam = pr("outside", { title: "Outside team details", additions: 250,
+      reviews: [review("alice", "APPROVED", "2026-11-02T09:10:00Z")] });
+    const own = pr("bob", { title: "Release <v2>", reviews: [
+      review("alice", "APPROVED", "2026-11-02T12:00:00Z"),
+      review("outside", "APPROVED", "2026-11-02T13:00:00Z"),
+    ] });
+    await writeCards(dir, [own, otherTeam, pr("excluded"), pr("ci[bot]", { isBot: true })],
+      { ...opts, since: "2026-01-01", until: "2026-12-31", includeBots: true },
+      ["Alice", "bob", "inactive", "excluded", "ci[bot]"], ["Excluded"]);
+    expect((await readdir(dir)).sort()).toEqual(["alice.html", "bob.html"]);
+    const alice = await Bun.file(join(dir, "alice.html")).text();
+    expect(alice).toContain("2026 in review");
+    expect(alice).toContain("2 authors");
+    expect(alice).not.toMatch(/rubber|outside team details|<script|<table|\/person\/|Release &lt;v2&gt;/i);
+    const bob = await Bun.file(join(dir, "bob.html")).text();
+    expect(bob).toContain("Release &lt;v2&gt;");
+    expect(bob).toContain(own.url);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -60,7 +60,7 @@ Measured scale (a real run, December 2026): one org with 5,594 PRs created over 
 
 `--user <login>` prints a personal report for one person instead of the team report, in the console, in `--html` and in `--json`. The scope works as usual (see [Scope](#scope): `--org`, `--all-orgs`, `--personal`, `GITHUB_PR_STATS_ORG`, `--my-repos`, plus `--repo`, `--exclude-repo`, `--since`, `--until`, `--include-bots`). `--team`, `--author` and `--exclude-author` pick authors for the team report, so they can't be combined with `--user`: the script exits with an error and the help text. The login is matched case-insensitively.
 
-The header shows the login, the date range and the repository scope. The report has two sections, and a different date decides what is included in each:
+The header shows the login, the date range and the repository scope. The report has two detailed sections, and a different date decides what is included in each:
 
 - **PRs created in range**: PRs the person authored whose **creation date** is between `--since` and `--until`, the same rule as the team report. Summary: PRs opened, merged so far (a merge after `--until` still counts) and median time to first review. Each row has repo#number (linked), title, final PR size, time to first review (blank if not reviewed) and state (merged, open or closed). A PR can carry the per-PR possible rubber-stamp flag, because that flag is about the PR.
 - **Reviews submitted in range**: the person's reviews whose **`submittedAt`** is between `--since` and `--until`, on anyone else's PR, including PRs created before the range. Reviews on their own PRs are not reviews (see `GLOSSARY.md`). Summary: distinct PRs reviewed, review counts by state (approved, changes requested, commented, plus dismissed if any; every review counts, not distinct PRs), median review turnaround, and leading and follow-on approvals (see [Rubber-stamp approvers](#rubber-stamp-approvers)). Each row has repo#number (linked), title, PR author, the person's review states on it, turnaround and what started the clock.
@@ -71,7 +71,27 @@ The reviews section counts the person's possible rubber-stamp approvals, leading
 
 It syncs the scope into the [PR store](#pr-store) like the team report, then reads the person's PRs created in the range and the PRs they reviewed that were updated since `--since`. A PR's last update is never earlier than any review on it, so every review submitted since `--since` is on one of those. With `--json`, the report gets the same `store` field as the team report.
 
-`--json` writes the report as built by `buildUserReport()` in `user-report.ts`: `{ login, org, since, until, scope, includeBots, generatedAt, rubberStamp, authored: { opened, merged, medianHoursToFirstReview, prs: [...] }, reviews: { prsReviewed, byState: { approved, changesRequested, commented, dismissed }, medianTurnaroundHours, leadingApprovals, followOnApprovals, prs: [...] } }`. `rubberStamp` holds the thresholds behind the authored PRs' flag.
+`--json` writes the report as built by `buildUserReport()` in `user-report.ts`: `{ login, org, since, until, scope, includeBots, generatedAt, rubberStamp, recap, authored: { opened, merged, medianHoursToFirstReview, prs: [...] }, reviews: { prsReviewed, byState: { approved, changesRequested, commented, dismissed }, medianTurnaroundHours, leadingApprovals, followOnApprovals, prs: [...] } }`. `rubberStamp` holds the thresholds behind the authored PRs' flag.
+
+### Personal highlights and shareable cards
+
+The person page and `--user --html` show a review recap above the detailed tables. The personal JSON includes the same highlights under `recap`. Bots are always excluded from highlights and cards.
+
+- **Your MVP** reviewed the most distinct PRs you opened (at least two). **Speed demon** has the lowest median turnaround to their first review across at least five of your PRs. Both count reviews so far on PRs opened in the selected period.
+- **Coding soulmate** maximizes the smaller of the two counts of PRs reviewed for each other, with at least two in each direction.
+- **To the rescue** counts first human reviews you gave after more than 24 hours of waiting. **Review passport** shows how many authors and repos you reviewed when either count exceeds one. Reviews you give count by submission date, even on older PRs.
+- **PR hall of fame** links your PRs with the most distinct reviewers (at least two), most submitted reviews (at least three) and longest time from opening to merge (at least two days). A PR that holds multiple records appears once.
+
+Use `--cards` to write a separate, self-contained HTML file per active person. For example, from `v1/`:
+
+```sh
+bun run stats --org my-org --team my-team --since 2026-01-01 --until 2026-12-31 --cards ~/pr-cards/2026
+bun run stats --org my-org --user alice --since 2026-10-01 --until 2026-12-31 --cards ~/pr-cards/q4
+```
+
+For cards, `--team` and `--author` select recipients. Their reviews of other authors' PRs across the selected repos still count. `--exclude-author` removes recipients and their authored PRs. Without a recipient filter, all active human authors and reviewers get a card. Each file is named `<login>.html`. Reusing a directory replaces matching files and leaves other files in place.
+
+Share the individual files with their recipients. Cards include totals, collaborator names and selected PR titles and links. They omit detailed tables and rubber-stamp flags. Nothing is sent or published.
 
 ### Your active repos (`--my-repos`)
 
