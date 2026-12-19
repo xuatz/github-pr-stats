@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { RawPullRequest } from "./pr-node.ts";
+import type { RawPullRequest } from "../github/pr-node.ts";
 
 /** `$XDG_DATA_HOME/github-pr-stats/store.sqlite`, else `~/.local/share/...`, on every OS. */
 export function defaultStorePath(

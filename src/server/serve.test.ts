@@ -1,9 +1,9 @@
 // Consumer: the Report server's Bun.serve (serve.ts's entry point), and through it the browser.
 import { describe, expect, test } from "bun:test";
-import { SEARCH_QUERY_VERSION } from "./pr-node.ts";
+import { SEARCH_QUERY_VERSION } from "../github/pr-node.ts";
 import { createHandler } from "./serve.ts";
-import { openStore, type SyncTarget } from "./store.ts";
-import { rawPR } from "./test-fixtures.ts";
+import { openStore, type SyncTarget } from "../store/store.ts";
+import { rawPR } from "../github/test-fixtures.ts";
 
 const NOW = new Date("2026-12-18T15:00:00Z");
 

@@ -3,25 +3,25 @@ import { Octokit } from "octokit";
 import {
   aggregate, approverStats, DEFAULT_RUBBER_STAMP, followOnShare, rubberStampShare, median, repoHealth,
   rubberStampPRs, type RubberStampThresholds, SIZE_BUCKETS, sizeStats, sortedApprovers,
-} from "./aggregate.ts";
-import { createResponseCache, defaultCacheDir } from "./cache.ts";
-import { writeCards } from "./cards.ts";
-import { renderHtml, renderUserHtml } from "./html.ts";
-import { discoverActiveRepos, type RepoNode, repoListSummary, resolveMyRepos } from "./my-repos.ts";
-import { seasonality } from "./seasonality.ts";
-import { buildPeople, prsCreatedInRange } from "./people.ts";
-import { pullRequests, type RawPullRequest, SEARCH_QUERY, type SearchResponse, toPR } from "./pr-node.ts";
-import { buildReport } from "./report.ts";
+} from "./reports/aggregate.ts";
+import { createResponseCache, defaultCacheDir } from "./github/cache.ts";
+import { writeCards } from "./output/cards.ts";
+import { renderHtml, renderUserHtml } from "./output/html.ts";
+import { discoverActiveRepos, type RepoNode, repoListSummary, resolveMyRepos } from "./scope/my-repos.ts";
+import { seasonality } from "./reports/seasonality.ts";
+import { buildPeople, prsCreatedInRange } from "./reports/people.ts";
+import { pullRequests, type RawPullRequest, SEARCH_QUERY, type SearchResponse, toPR } from "./github/pr-node.ts";
+import { buildReport } from "./reports/report.ts";
 import {
   localFilter, needsOrgList, type Owner, type RepoRef, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
   showsOwner, teamOrg,
-} from "./scope.ts";
-import { dayWindow, forEachPageInRange, searchAllInRange, type SearchWindow } from "./search-range.ts";
-import { fetchWithRetry } from "./retry.ts";
-import { defaultStorePath, oldestSync, openStore, type TargetCoverage } from "./store.ts";
-import { longestSyncQuery, offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./sync.ts";
-import { splitReviewers } from "./team.ts";
-import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./user-report.ts";
+} from "./scope/scope.ts";
+import { dayWindow, forEachPageInRange, searchAllInRange, type SearchWindow } from "./github/search-range.ts";
+import { fetchWithRetry } from "./github/retry.ts";
+import { defaultStorePath, oldestSync, openStore, type TargetCoverage } from "./store/store.ts";
+import { longestSyncQuery, offlineWarnings, type PageSearch, syncTarget, syncTargetsFor } from "./store/sync.ts";
+import { splitReviewers } from "./reports/team.ts";
+import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./reports/user-report.ts";
 
 /**
  * GitHub PR review stats: who opens PRs and who reviews them.

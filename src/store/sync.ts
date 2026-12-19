@@ -4,9 +4,9 @@
 // page-wise search and clock; main.ts passes searchRange()'s splitting search
 // through the response cache.
 
-import { type RawPullRequest, SEARCH_QUERY_VERSION } from "./pr-node.ts";
-import type { SearchWindow, WindowField } from "./search-range.ts";
-import type { Owner, RepoRef } from "./scope.ts";
+import { type RawPullRequest, SEARCH_QUERY_VERSION } from "../github/pr-node.ts";
+import type { SearchWindow, WindowField } from "../github/search-range.ts";
+import type { Owner, RepoRef } from "../scope/scope.ts";
 import { isCovered, type PRStore, type SyncTarget, type TargetCoverage } from "./store.ts";
 
 /**

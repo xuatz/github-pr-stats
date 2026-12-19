@@ -5,18 +5,18 @@
 // the entry point at the bottom only parses flags and starts Bun.serve.
 
 import { parseArgs } from "node:util";
-import { DEFAULT_RUBBER_STAMP, type PR, type RubberStampThresholds } from "./aggregate.ts";
-import { esc, renderHtml, renderUserHtml, type Served } from "./html.ts";
-import { seasonality } from "./seasonality.ts";
-import { buildPeople, prsCreatedInRange } from "./people.ts";
-import { toPR } from "./pr-node.ts";
-import { buildReport } from "./report.ts";
-import { localFilter, type Owner, resolveRepoRefs, scopeLabel, showsOwner } from "./scope.ts";
-import { dayWindow } from "./search-range.ts";
+import { DEFAULT_RUBBER_STAMP, type PR, type RubberStampThresholds } from "../reports/aggregate.ts";
+import { esc, renderHtml, renderUserHtml, type Served } from "../output/html.ts";
+import { seasonality } from "../reports/seasonality.ts";
+import { buildPeople, prsCreatedInRange } from "../reports/people.ts";
+import { toPR } from "../github/pr-node.ts";
+import { buildReport } from "../reports/report.ts";
+import { localFilter, type Owner, resolveRepoRefs, scopeLabel, showsOwner } from "../scope/scope.ts";
+import { dayWindow } from "../github/search-range.ts";
 import { parseQuery, queryHref, type ServeQuery } from "./serve-query.ts";
-import { defaultStorePath, oldestSync, openStore, parseTarget, type PRStore, type SyncTarget, type TargetCoverage } from "./store.ts";
-import { offlineWarnings } from "./sync.ts";
-import { buildUserReport, describeScope } from "./user-report.ts";
+import { defaultStorePath, oldestSync, openStore, parseTarget, type PRStore, type SyncTarget, type TargetCoverage } from "../store/store.ts";
+import { offlineWarnings } from "../store/sync.ts";
+import { buildUserReport, describeScope } from "../reports/user-report.ts";
 
 export type HandlerOptions = {
   store: PRStore;

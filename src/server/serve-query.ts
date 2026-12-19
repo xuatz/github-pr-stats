@@ -3,7 +3,7 @@
 // the PR store for the filters in its URL; this module reads them from the
 // URL and writes them back into links, so every link keeps the current filters.
 
-import type { SyncTarget } from "./store.ts";
+import type { SyncTarget } from "../store/store.ts";
 
 /** One page request's filters. */
 export type ServeQuery = {
