@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  aggregate, approverStats, classifyApprovals, firstApproval, followOnShare, hoursToFirstApproval, isRubberStamp,
+  aggregate, approvalShares, approverStats, classifyApprovals, firstApproval, hoursToFirstApproval, isRubberStamp,
   type PR, repoHealth, type Review, rubberStampPRs, rubberStampShare, sizeStats, sortedApprovers,
 } from "./aggregate.ts";
 
@@ -381,11 +381,11 @@ describe("rubber-stamp approvals", () => {
   const approvedAt = (size: number, at: string, fields: Partial<PR> = {}) =>
     pr("alice", { ...lines(size), reviews: [review("bob", "APPROVED", at)], ...fields });
 
-  test("more than 50 lines and within 1h: exactly 50 lines is not, exactly 1h is", () => {
+  test("more than 50 lines and within 75 minutes: exactly 50 lines is not, exactly 75 minutes is", () => {
     const cases: [number, string, boolean][] = [
-      [51, "2026-11-02T10:00:00Z", true], // exactly 1h
+      [51, "2026-11-02T10:15:00Z", true], // exactly 75 minutes
       [50, "2026-11-02T09:30:00Z", false], // exactly 50 lines
-      [51, "2026-11-02T10:00:01Z", false], // just over 1h
+      [51, "2026-11-02T10:15:01Z", false], // just over 75 minutes
       [5000, "2026-11-02T09:05:00Z", true],
     ];
     for (const [size, at, flagged] of cases) {
@@ -454,7 +454,7 @@ describe("rubber-stamp approvals", () => {
 });
 
 describe("leading vs follow-on approvals", () => {
-  // Opened ready at 09:00 with 200 lines: an approval within 1h is a rubber stamp.
+  // Opened ready at 09:00 with 200 lines: an approval within 75 minutes is a rubber stamp.
   const approved = (reviews: Review[], fields: Partial<PR> = {}) =>
     pr("alice", { additions: 200, deletions: 0, reviews, ...fields });
   const kinds = (p: PR, includeBots = false) =>
@@ -559,10 +559,8 @@ describe("leading vs follow-on approvals", () => {
     });
     expect(rubberStampShare(approvers.bob)).toBe(1 / 3);
     expect(rubberStampShare(approvers.carol)).toBe(0);
-    // Follow-on % is out of leading plus follow-on, so rubber stamps don't dilute it.
-    expect(followOnShare(approvers.bob)).toBe(1);
-    expect(followOnShare(approvers.carol)).toBe(0);
-    expect(followOnShare({ approvals: 2, rubberStamps: 2, leading: 0, followOn: 0 })).toBeNull();
+    const { leading, followOn } = approvers.bob;
+    expect(approvalShares(leading, followOn)).toEqual({ leadingShare: 0, followOnShare: 1 });
   });
 
   test("sortedApprovers puts the most possible rubber stamps first, then most approvals, then login", () => {

@@ -1,7 +1,8 @@
+import { reviewRequests } from "./reports/requests.ts";
 import { parseArgs } from "node:util";
 import { Octokit } from "octokit";
 import {
-  aggregate, approverStats, DEFAULT_RUBBER_STAMP, followOnShare, rubberStampShare, median, repoHealth,
+  aggregate, approverStats, DEFAULT_RUBBER_STAMP, approvalShares, rubberStampShare, median, repoHealth,
   rubberStampPRs, type RubberStampThresholds, SIZE_BUCKETS, sizeStats, sortedApprovers,
 } from "./reports/aggregate.ts";
 import { createResponseCache, defaultCacheDir } from "./github/cache.ts";
@@ -83,7 +84,7 @@ Options:
   --json <path>        also write raw PRs + aggregates to a JSON file, with
                        each person's report under "users"
   --html <path>        also write a self-contained HTML report (trends,
-                       review load, author x reviewer pairs, repos, stale PRs,
+                       review load, author x reviewer pairs, repos, approvers,
                        and a collapsed section per person)
   --cards <dir>        write a shareable HTML recap per active person.
                        --team, --author or --user select recipients. Cards
@@ -172,6 +173,8 @@ if (args.offline && args.resync) {
 }
 
 /** A non-negative number flag, or its default when unset; exits on anything else. */
+const pctOf = (x: number | null) => (x === null ? "-" : `${Math.round(x * 100)}%`);
+
 function numberFlag(name: string, value: string | undefined, fallback: number): number {
   if (value === undefined) return fallback;
   const n = Number(value);
@@ -493,7 +496,7 @@ if (import.meta.main && !args.user) {
         approved: s.approved.size,
         "changes req.": s.changesRequested.size,
         commented: s.commented.size,
-        "median response": fmtH(median(s.hoursToFirstReview)),
+        "median turnaround": fmtH(median(s.hoursToFirstReview)),
       })),
   );
   if (team) {
@@ -542,28 +545,31 @@ if (import.meta.main && !args.user) {
   // The PR list is kept for --json only; the console and HTML show the approvers.
   const rubberStamps = rubberStampPRs(prs, args["include-bots"], rubberStamp);
   const approvers = approverStats(prs, args["include-bots"], rubberStamp);
-  const pctOf = (x: number | null) => (x === null ? "-" : `${Math.round(x * 100)}%`);
   console.log(
     `\n=== Approvers: possible rubber stamps (approved within ${rubberStamp.maxHours}h of ready for review, ` +
       `final PR size over ${rubberStamp.minLines} lines), leading and follow-on ===`,
   );
   if (Object.keys(approvers).length) {
     console.table(
-      sortedApprovers(approvers).map(([login, s]) => ({
-        reviewer: login,
-        ...(team && { team: team.inTeam[login] ? "in-team" : "external" }),
-        approvals: s.approvals,
-        "rubber stamps": s.rubberStamps,
-        "rubber-stamp %": pctOf(rubberStampShare(s)),
-        leading: s.leading,
-        "follow-on": s.followOn,
-        "follow-on %": pctOf(followOnShare(s)),
-      })),
+      sortedApprovers(approvers).map(([login, s]) => {
+        const { leadingShare, followOnShare } = approvalShares(s.leading, s.followOn);
+        return {
+          reviewer: login,
+          ...(team && { team: team.inTeam[login] ? "in-team" : "external" }),
+          approvals: s.approvals,
+          "rubber stamps": s.rubberStamps,
+          "rubber-stamp %": pctOf(rubberStampShare(s)),
+          leading: s.leading,
+          "leading %": pctOf(leadingShare),
+          "follow-on": s.followOn,
+          "follow-on %": pctOf(followOnShare),
+        };
+      }),
     );
     console.log(
       "Rubber stamp: an approval that meets the thresholds above (change them with --rubber-stamp-min-lines and " +
         "--rubber-stamp-max-hours). It measures elapsed time only: a prompt to look at the reviewer's approvals, " +
-        "not a verdict. Follow-on: given after someone else's approval that wasn't a rubber stamp; follow-on % is " +
+        "not a verdict. Follow-on: given after someone else's approval that wasn't a rubber stamp; leading % and follow-on % are " +
         "out of leading plus follow-on. An approval after new commits still counts as a follow-on.",
     );
   } else {
@@ -619,11 +625,12 @@ if (import.meta.main && !args.user) {
       "rubber stamps": p.rubberStamps,
       "changes req.": p.changesRequested,
       commented: p.commented,
+      "timed PRs": p.timedPRs,
       "median turnaround": fmtH(p.medianTurnaroundHours),
     })));
     console.log(
       "Sorted by PRs authored plus PRs reviewed. Full per-person tables are in --html and --json. " +
-        "Turnaround runs from ready for review (or creation) to the person's first review on the PR.",
+        TURNAROUND_NOTE,
     );
   } else {
     console.log("No matching activity.");
@@ -636,12 +643,14 @@ if (import.meta.main && !args.user) {
         {
           scope, owners, since, until, generatedAt: new Date().toISOString(), store: storeJson,
           ...(team && { team: args.team, teamMembers, reviewLoad: team.load }),
+          requests: reviewRequests(prs, args["include-bots"]),
           authors,
           reviewers: Object.fromEntries(
             Object.entries(reviewers).map(([k, v]) => [k, {
               ...v,
               ...(team && { inTeam: team.inTeam[k] }),
               prsReviewed: v.prsReviewed.size,
+              medianTurnaroundHours: median(v.hoursToFirstReview),
               approved: v.approved.size,
               changesRequested: v.changesRequested.size,
               commented: v.commented.size,
@@ -655,7 +664,7 @@ if (import.meta.main && !args.user) {
               ...v,
               ...(team && { inTeam: team.inTeam[k] }),
               rubberStampShare: rubberStampShare(v),
-              followOnShare: followOnShare(v),
+              ...approvalShares(v.leading, v.followOn),
             }]),
           ),
           repos,
@@ -729,9 +738,11 @@ async function runUserReport(o: {
   const { targets, nodes, dataAsOf, storeJson } = await loadFromStore(owners, o.myRepos ? repoFilter : null);
   const who = login.toLowerCase();
   const involves = (n: RawPullRequest) =>
+    n.requestEvents?.nodes.some((e) => e.requestedReviewer?.login?.toLowerCase() === who) ||
+    n.reviewRequests?.nodes.some((e) => e.requestedReviewer?.login?.toLowerCase() === who) ||
     n.author?.login.toLowerCase() === who || n.reviews.nodes.some((r) => r.author?.login.toLowerCase() === who);
   const prs = nodes.filter((n) => filter.keep(n) && involves(n)).map((n) => toPR(n, showOwner));
-  console.log(`\n${prs.length} PRs authored or reviewed by ${login}, ${offline ? "read" : "synced and read"} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  console.log(`\n${prs.length} PRs involving ${login}, ${offline ? "read" : "synced and read"} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 
   const personOptions = {
     login, org, since, until,
@@ -789,10 +800,15 @@ function printUserReport(r: UserReport) {
     console.log(
       `PRs reviewed ${v.prsReviewed}: ${s.approved} approved, ${s.changesRequested} changes requested, ` +
         `${s.commented} commented${s.dismissed ? `, ${s.dismissed} dismissed` : ""}. ` +
-        `Median turnaround ${fmtH(v.medianTurnaroundHours)}. ` +
-        `Approvals: ${v.rubberStampApprovals} possible rubber stamps, ${v.leadingApprovals} leading, ` +
-        `${v.followOnApprovals} follow-on.`,
+        `Median turnaround ${fmtH(v.medianTurnaroundHours)} (${v.timedPRs} timed PRs). ` +
+        `Approvals: ${v.rubberStampApprovals} possible rubber stamps, ${v.leadingApprovals} leading (${pctOf(v.leadingShare)}), ` +
+        `${v.followOnApprovals} follow-on (${pctOf(v.followOnShare)}).`,
     );
+    if (v.timedPRs) {
+      console.table(v.turnaroundByRepo.map((row) => ({
+        repo: row.repo, "timed PRs": row.timedPRs, "median turnaround": fmtH(row.medianTurnaroundHours),
+      })));
+    }
     console.table(v.prs.map((p) => ({
       PR: `${p.repo}#${p.number}`,
       title: p.title,

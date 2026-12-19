@@ -55,6 +55,7 @@ export type PersonSummary = {
   commented: number;
   /** Possible rubber-stamp approvals given in the range. */
   rubberStamps: number;
+  timedPRs: number;
   medianTurnaroundHours: number | null;
   /** Sort key: authored PRs plus distinct PRs reviewed. */
   activity: number;
@@ -70,6 +71,7 @@ export const personSummary = (r: UserReport): PersonSummary => ({
   changesRequested: r.reviews.byState.changesRequested,
   commented: r.reviews.byState.commented,
   rubberStamps: r.reviews.rubberStampApprovals,
+  timedPRs: r.reviews.timedPRs,
   medianTurnaroundHours: r.reviews.medianTurnaroundHours,
   activity: r.authored.opened + r.reviews.prsReviewed,
 });
@@ -101,6 +103,8 @@ export function buildPeople(prs: PR[], opts: Omit<UserReportOptions, "login">,
     const people = new Set<string>();
     if (pr.author) people.add(pr.author.toLowerCase());
     for (const r of pr.reviews) if (r.author) people.add(r.author.toLowerCase());
+    for (const e of pr.requests?.events ?? []) people.add(e.login.toLowerCase());
+    for (const r of pr.requests?.outstanding ?? []) people.add(r.login.toLowerCase());
     for (const p of people) byLogin.get(p)?.push(pr);
   }
   const reports = logins.map((login) => buildUserReport(byLogin.get(login.toLowerCase())!, { ...opts, login }));

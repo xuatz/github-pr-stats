@@ -4,9 +4,10 @@
 // Reviews are counted with the shared rules in aggregate.ts (`isReview`,
 // `countedPRs`, `waitStart`, `classifyApprovals`), never re-derived.
 
+import { reviewRequests } from "./requests.ts";
 import {
-  type ApprovalKind, classifyApprovals, countedPRs, DEFAULT_RUBBER_STAMP, finalPRSize, firstApproval, hours, hoursToFirstReview,
-  isReview, isRubberStamp, median, type PR, type Review, type RubberStampThresholds, waitStart,
+  type ApprovalKind, approvalShares, classifyApprovals, countedPRs, DEFAULT_RUBBER_STAMP, finalPRSize, firstApproval, hours, hoursToFirstReview,
+  isReview, isRubberStamp, median, type PR, type Review, reviewStartedAt, type RubberStampThresholds, waitStart,
 } from "./aggregate.ts";
 import { buildRecap } from "./recap.ts";
 import { dayWindow } from "../github/search-range.ts";
@@ -47,10 +48,10 @@ export type ReviewedPR = {
   author: string;
   /** The user's reviews on this PR submitted in the range, in order. */
   states: Review["state"][];
-  /** The user's first review on this PR, ever (it may be before the range). */
+  /** The user's first review submission on this PR, ever (it may be before the range). */
   firstReviewAt: string;
   /**
-   * Hours from `waitStart()` to the user's first review on this PR. Null when
+   * Hours from `waitStart()` to the user's earliest review start on this PR. Null when
    * that first review was before the range: it belongs to an earlier period.
    */
   turnaroundHours: number | null;
@@ -69,6 +70,7 @@ export type ReviewStateCounts = {
 
 /** Everything the personal report shows. Plain data, so it serializes as-is for `--json`. */
 export type UserReport = {
+  requests: ReturnType<typeof reviewRequests>;
   login: string; org: string; since: string; until: string; scope: string; includeBots: boolean;
   generatedAt: string;
   rubberStamp: RubberStampThresholds;
@@ -87,11 +89,15 @@ export type UserReport = {
     /** Every review in the range, not distinct PRs. */
     byState: ReviewStateCounts;
     medianTurnaroundHours: number | null;
+    timedPRs: number;
+    turnaroundByRepo: { repo: string; timedPRs: number; medianTurnaroundHours: number }[];
     /** Possible **Rubber-stamp approvals** the person gave in the range. */
     rubberStampApprovals: number;
     /** **Leading** / **Follow-on approvals** given in the range. */
     leadingApprovals: number;
     followOnApprovals: number;
+    leadingShare: number | null;
+    followOnShare: number | null;
     prs: ReviewedPR[];
   };
 };
@@ -169,8 +175,9 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
 
     const firstAt = mine[0].submittedAt!;
     const counts = inRange(firstAt);
-    const start = waitStart(pr, firstAt);
-    const turnaroundHours = counts ? hours(start, firstAt) : null;
+    const startedAt = mine.map(reviewStartedAt).reduce((a, b) => a < b ? a : b);
+    const start = waitStart(pr, startedAt);
+    const turnaroundHours = counts ? hours(waitStart(pr, firstAt), firstAt) : null;
     if (!pr.isBot && !mine[0].isBot) {
       humanReviews.push({ pr, firstReviewAt: firstAt, turnaroundHours, mine, inRange: inRangeReviews });
     }
@@ -178,14 +185,21 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
       repo: pr.repo, number: pr.number, title: pr.title, url: pr.url, author: pr.author,
       states: inRangeReviews.map((r) => r.state),
       firstReviewAt: firstAt,
-      turnaroundHours,
+      turnaroundHours: counts ? hours(start, startedAt) : null,
       startEvent: counts ? (start === pr.createdAt ? "created" : "ready for review") : null,
       approval: approvalKind,
     });
   }
+  const timed = reviewedPRs.flatMap(({ repo, turnaroundHours }) =>
+    turnaroundHours === null ? [] : [{ repo, hours: turnaroundHours }]);
+  const turnaroundByRepo = Array.from(Map.groupBy(timed, (p) => p.repo), ([repo, samples]) => ({
+    repo, timedPRs: samples.length, medianTurnaroundHours: median(samples.map((p) => p.hours))!,
+  })).sort((a, b) => a.medianTurnaroundHours - b.medianTurnaroundHours || a.repo.localeCompare(b.repo));
+
   reviewedPRs.sort((x, y) => byTime(x.firstReviewAt, y.firstReviewAt));
 
   return {
+    requests: reviewRequests(unique.filter((p) => inRange(p.createdAt)), includeBots, login),
     login: opts.login, org: opts.org, since: opts.since, until: opts.until, scope: opts.scope,
     includeBots, generatedAt: opts.now.toISOString(), rubberStamp,
     recap: buildRecap(opened, humanReviews, opts.timeZone),
@@ -198,12 +212,13 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
     reviews: {
       prsReviewed: reviewedPRs.length,
       byState,
-      medianTurnaroundHours: median(
-        reviewedPRs.map((p) => p.turnaroundHours).filter((h): h is number => h !== null),
-      ),
+      medianTurnaroundHours: median(timed.map((p) => p.hours)),
+      timedPRs: timed.length,
+      turnaroundByRepo,
       rubberStampApprovals,
       leadingApprovals,
       followOnApprovals,
+      ...approvalShares(leadingApprovals, followOnApprovals),
       prs: reviewedPRs,
     },
   };
@@ -217,5 +232,7 @@ export const STATE_LABEL: Record<Review["state"], string> = {
 
 /** One line on what turnaround is measured from, shown under every review list. */
 export const TURNAROUND_NOTE =
-  "Turnaround runs from when the PR started waiting for review (ready for review, or creation) to this " +
-  "person's first review on it. Review requests aren't fetched (#11), so it isn't measured from when they were asked.";
+  "Turnaround runs from ready for review to the earliest start of a submitted review by that person, " +
+  "including unsolicited reviews. PRs opened ready or reviewed as drafts count from creation. " +
+  "GitHub review creation estimates the start. Older records use submission time when creation is missing. " +
+  "Request response time separately measures the wait from each individual request to a submitted review.";

@@ -137,6 +137,7 @@ function served(path: string, query: ServeQuery, { stored, warnings, explicitSin
   // Keep an omitted start date implicit when navigating or changing repo filters.
   const q = { ...query, since: explicitSince ?? "" };
   return {
+    repoFilter: q.repos,
     top: filterForm(path, q, stored, path === "/") + warnings,
     overviewHref: queryHref("/", q),
     personHref: (login) => queryHref(`/person/${encodeURIComponent(login)}`, q, { authors: [] }),

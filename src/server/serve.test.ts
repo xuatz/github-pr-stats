@@ -34,7 +34,7 @@ describe("Report server: overview", () => {
     const { status, type, html } = await get("/");
     expect(status).toBe(200);
     expect(type).toBe("text/html; charset=utf-8");
-    expect(html).toContain("PR review report");
+    expect(html).toContain("<h1>PR review report</h1>");
     expect(html).toContain("PRs by acme, created 2026-09-19 to 2026-12-18");
     expect(html).toContain("Data as of 2026-12-18 14:00 UTC.");
     // One PR opened, merged, reviewed by bob.
@@ -78,6 +78,7 @@ describe("Report server: person page", () => {
   test("person links and pages leave out the author filter: the person picks the PRs, as with --user", async () => {
     const { get } = setup();
     const overview = (await get("/?since=2026-10-01&author=alice&repo=web")).html;
+    expect(overview).toContain("<h1>PR review report for web</h1>");
     expect(overview).toContain('<a href="/person/bob?since=2026-10-01&amp;until=2026-12-18&amp;repo=web">bob</a>');
     const page = (await get("/person/bob?since=2026-10-01&author=alice")).html;
     expect(page).toContain('<a href="https://github.com/acme/web/pull/7">web#7</a>');
@@ -185,4 +186,42 @@ test("the recap links to the MVP with the same date and repository filters", asy
   const { html } = await get("/person/alice?since=2026-10-01&repo=web");
   expect(html).toContain('<a href="/person/bob?since=2026-10-01&amp;until=2026-12-18&amp;repo=web">bob</a>');
   expect(html).toContain("Reviewed 2 of your 2 PRs");
+});
+
+test("request responses use the latest active request and show outstanding requests even for non-reviewers", async () => {
+  const bob = { login: "bob", __typename: "User" };
+  const eve = { login: "eve", __typename: "User" };
+  const { get } = setup([rawPR({
+    state: "OPEN", mergedAt: null, mergedBy: null,
+    requestEvents: { pageInfo: { hasNextPage: false }, nodes: [
+      { __typename: "ReviewRequestedEvent", createdAt: "2026-10-01T10:00:00Z", requestedReviewer: bob },
+      { __typename: "ReviewRequestRemovedEvent", createdAt: "2026-10-01T10:10:00Z", requestedReviewer: bob },
+      { __typename: "ReviewRequestedEvent", createdAt: "2026-10-01T11:30:00Z", requestedReviewer: bob },
+      { __typename: "ReviewRequestedEvent", createdAt: "2026-10-01T13:00:00Z", requestedReviewer: eve },
+    ] },
+    reviewRequests: { totalCount: 1, nodes: [{ requestedReviewer: eve }] },
+  })]);
+  const section = async (url: string) =>
+    (await get(url)).html.split('<section id="requests">')[1]?.split("</section>")[0];
+  const overview = await section("/?repo=web");
+  expect(overview).toContain("0.5h");
+  expect(overview).toContain("/person/eve?");
+  const person = await section("/person/EVE");
+  expect(person).toContain("web#7");
+  expect(person).toContain("Outstanding");
+  expect(person).not.toContain("0.5h");
+});
+
+test("a review after removal is unsolicited, and unknown histories do not count as unsolicited", async () => {
+  const requestedReviewer = { login: "bob", __typename: "User" };
+  const { get } = setup([rawPR({
+    requestEvents: { pageInfo: { hasNextPage: false }, nodes: [
+      { __typename: "ReviewRequestedEvent", createdAt: "2026-10-01T10:00:00Z", requestedReviewer },
+      { __typename: "ReviewRequestRemovedEvent", createdAt: "2026-10-01T11:00:00Z", requestedReviewer },
+    ] },
+    reviewRequests: { totalCount: 0, nodes: [] },
+  }), rawPR({ id: "old", number: 8 })]);
+  const section = (await get("/")).html.split('<section id="requests">')[1].split("</section>")[0];
+  expect(section).toContain("Excluded 1 of 2 PRs");
+  expect(section.replace(/<[^>]+>/g, " ")).toMatch(/bob\s+1\s+0\s+0\s+1\s+–\s+1\s+1/);
 });

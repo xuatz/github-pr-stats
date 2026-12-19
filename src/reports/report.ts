@@ -3,6 +3,7 @@
 // tables is computed here; html.ts only renders it. Reviews are counted with
 // the shared rule in aggregate.ts (`isReview`, `countedPRs`), never re-derived.
 
+import { reviewRequests } from "./requests.ts";
 import {
   aggregate, approverStats, countedPRs, DEFAULT_RUBBER_STAMP, hoursToFirstReview, isReview, median, type PR,
   repoHealth, type ReviewerStats, rubberStampPRs, type RubberStampThresholds, sizeStats,
@@ -85,7 +86,7 @@ export function reviewHourOfDay(prs: PR[], includeBots: boolean, timeZone: strin
 
 export type ReviewerLoad = {
   /** Reviewers by PRs reviewed, most first. */
-  reviewers: { login: string; prs: number }[];
+  reviewers: { login: string; prs: number; medianTurnaroundHours: number | null }[];
   /** Reviews: (PR, reviewer) pairs, as in the reviewers table. */
   total: number;
   /** cumulative[i] = share of all reviews done by the top i + 1 reviewers. */
@@ -94,9 +95,9 @@ export type ReviewerLoad = {
   top5Share: number | null;
 };
 
-export function reviewerLoad(reviewers: Record<string, Pick<ReviewerStats, "prsReviewed">>): ReviewerLoad {
+export function reviewerLoad(reviewers: Record<string, Pick<ReviewerStats, "prsReviewed" | "hoursToFirstReview">>): ReviewerLoad {
   const list = Object.entries(reviewers)
-    .map(([login, s]) => ({ login, prs: s.prsReviewed.size }))
+    .map(([login, s]) => ({ login, prs: s.prsReviewed.size, medianTurnaroundHours: median(s.hoursToFirstReview) }))
     .sort((x, y) => y.prs - x.prs || x.login.localeCompare(y.login));
   const total = list.reduce((n, r) => n + r.prs, 0);
   let run = 0;
@@ -137,36 +138,6 @@ export function reviewPairs(pairs: Record<string, Record<string, number>>): Revi
   );
 }
 
-/** Open PRs older than this are listed as stale. */
-export const STALE_OPEN_DAYS = 21;
-
-export type StaleOpenPR = {
-  repo: string; number: number; title: string; url: string; author: string;
-  isDraft: boolean; ageDays: number; reviewed: boolean;
-};
-
-/**
- * Open PRs created more than `STALE_OPEN_DAYS` days before `asOf`, oldest first.
- * `state` is the PR's state now, so with a past `--until` a PR merged since
- * then is not listed.
- */
-export function staleOpenPRs(prs: PR[], includeBots: boolean, asOf: Date): StaleOpenPR[] {
-  return countedPRs(prs, includeBots)
-    .filter((pr) => pr.state === "OPEN")
-    .map((pr) => ({
-      repo: pr.repo, number: pr.number, title: pr.title, url: pr.url, author: pr.author,
-      isDraft: pr.isDraft,
-      ageDays: Math.floor((asOf.getTime() - Date.parse(pr.createdAt)) / DAY_MS),
-      reviewed: hoursToFirstReview(pr, includeBots) !== null,
-    }))
-    .filter((p) => p.ageDays > STALE_OPEN_DAYS)
-    .sort((x, y) => y.ageDays - x.ageDays);
-}
-
-/** The time a stale PR's age is measured to: the end of `until`, or now if that is later. */
-export const reportAsOf = (until: string, now: Date) =>
-  new Date(Math.min(now.getTime(), Date.parse(until.slice(0, 10) + "T00:00:00Z") + DAY_MS));
-
 export type ReportOptions = {
   /** Human-readable scope: the org, or every owner for a multi-owner run (`scopeLabel`). */
   scope: string;
@@ -189,8 +160,6 @@ export function buildReport(prs: PR[], opts: ReportOptions) {
   const sizes = sizeStats(prs, includeBots);
   const load = reviewerLoad(reviewers);
   const allTtfr = Object.values(authors).flatMap((a) => a.hoursToFirstReview);
-  const asOf = reportAsOf(opts.until, opts.now);
-  const stale = staleOpenPRs(prs, includeBots, asOf);
   const rubberStamp = opts.rubberStamp ?? DEFAULT_RUBBER_STAMP;
 
   const repoList = Object.values(repos);
@@ -200,7 +169,7 @@ export function buildReport(prs: PR[], opts: ReportOptions) {
 
   return {
     ...opts,
-    asOf,
+    requests: reviewRequests(prs, includeBots),
     headline: {
       opened,
       merged,
@@ -208,7 +177,6 @@ export function buildReport(prs: PR[], opts: ReportOptions) {
       medianHoursToFirstReview: median(allTtfr),
       top5ReviewerShare: load.top5Share,
       reviewers: load.reviewers.length,
-      staleOpen: stale.length,
     },
     weekly: weeklySeries(prs, includeBots, opts.since, opts.until),
     ttfrHistogram: ttfrHistogram(allTtfr),
@@ -219,7 +187,6 @@ export function buildReport(prs: PR[], opts: ReportOptions) {
     reviewPairs: reviewPairs(pairs),
     repos,
     sizes,
-    stale,
     rubberStamp,
     rubberStamps: rubberStampPRs(prs, includeBots, rubberStamp),
     /** Leading vs follow-on approvals per reviewer, with the same rubber-stamp thresholds. */

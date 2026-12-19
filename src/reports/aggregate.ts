@@ -5,6 +5,7 @@ export type Review = {
   author: string | null;
   isBot: boolean;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
+  createdAt?: string; // absent from older stored reviews
   submittedAt: string | null;
 };
 
@@ -19,6 +20,11 @@ export type PR = {
   state: "OPEN" | "CLOSED" | "MERGED";
   createdAt: string;
   mergedAt: string | null;
+  /** Missing on older store rows or incomplete histories. */
+  requests?: {
+    events: { login: string; isBot: boolean; at: string; removed: boolean }[];
+    outstanding: { login: string; isBot: boolean }[];
+  };
   reviewsTruncated: boolean;
   reviews: Review[];
   // Draft-adjusted review timing and the unreviewed-PR split.
@@ -87,6 +93,10 @@ export const waitStart = (pr: PR, reviewedAt: string) =>
     ? pr.readyForReviewAt
     : pr.createdAt;
 
+/** Earliest observable start of a submitted review. Legacy rows only have submission time. */
+export const reviewStartedAt = (r: Review) =>
+  r.createdAt && r.createdAt < r.submittedAt! ? r.createdAt : r.submittedAt!;
+
 /** A **Review** as GLOSSARY.md defines it: submitted, by someone other than the PR author. */
 export const isReview = (pr: PR, r: Review, includeBots: boolean) =>
   !!r.author && r.author !== pr.author && !!r.submittedAt && r.state !== "PENDING" &&
@@ -141,7 +151,7 @@ export type RubberStampThresholds = {
   /** The approval must come this many hours after `waitStart()`, or sooner. */
   maxHours: number;
 };
-export const DEFAULT_RUBBER_STAMP: RubberStampThresholds = { minLines: 50, maxHours: 1 };
+export const DEFAULT_RUBBER_STAMP: RubberStampThresholds = { minLines: 50, maxHours: 1.25 };
 
 /**
  * Whether `approval` is a **Rubber-stamp approval**: an APPROVED review on a
@@ -256,11 +266,14 @@ export function approverStats(
 /** Possible rubber stamps as a share of all of a reviewer's approvals. */
 export const rubberStampShare = (s: ApproverStats) => (s.approvals ? s.rubberStamps / s.approvals : null);
 
-/** Follow-on approvals as a share of a reviewer's leading plus follow-on approvals. */
-export const followOnShare = (s: ApproverStats) => {
-  const real = s.leading + s.followOn;
-  return real ? s.followOn / real : null;
-};
+/** Both percentages exclude possible rubber stamps. */
+export function approvalShares(leading: number, followOn: number) {
+  const total = leading + followOn;
+  return {
+    leadingShare: total ? leading / total : null,
+    followOnShare: total ? followOn / total : null,
+  };
+}
 
 /** Approvers by possible rubber stamps, most first, then by approvals, then by login. */
 export const sortedApprovers = (approvers: Record<string, ApproverStats>) =>
@@ -320,7 +333,8 @@ export function aggregate(prs: PR[], includeBots: boolean) {
       else if (r.state === "CHANGES_REQUESTED") s.changesRequested.add(pr.id);
       else if (r.state === "COMMENTED") s.commented.add(pr.id);
       const prev = firstByReviewer.get(login);
-      if (!prev || r.submittedAt! < prev) firstByReviewer.set(login, r.submittedAt!);
+      const startedAt = reviewStartedAt(r);
+      if (!prev || startedAt < prev) firstByReviewer.set(login, startedAt);
     }
     for (const [login, at] of firstByReviewer) {
       reviewers[login].hoursToFirstReview.push(hours(waitStart(pr, at), at));

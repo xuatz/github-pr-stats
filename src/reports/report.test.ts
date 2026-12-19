@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { PR, Review } from "./aggregate.ts";
 import { renderHtml } from "../output/html.ts";
 import {
-  buildReport, reportAsOf, reviewerLoad, reviewHourOfDay, reviewPairs, staleOpenPRs, ttfrHistogram,
+  buildReport, reviewerLoad, reviewHourOfDay, reviewPairs, ttfrHistogram,
   weeklySeries,
 } from "./report.ts";
 
@@ -42,7 +42,7 @@ function review(author: string, state: Review["state"], submittedAt: string | nu
 
 const reviewersOf = (counts: Record<string, number>) =>
   Object.fromEntries(Object.entries(counts).map(([login, n]) => [
-    login, { prsReviewed: new Set(Array.from({ length: n }, (_, i) => `${login}-${i}`)) },
+    login, { hoursToFirstReview: Array(n).fill(1), prsReviewed: new Set(Array.from({ length: n }, (_, i) => `${login}-${i}`)) },
   ]));
 
 describe("weeklySeries", () => {
@@ -117,26 +117,6 @@ test("reviewPairs counts both directions of a pair and flags it mutual only when
   ]);
 });
 
-describe("stale open PRs", () => {
-  test("lists open PRs over three weeks old as of the run, oldest first", () => {
-    const asOf = new Date("2026-12-10T12:00:00Z");
-    const stale = staleOpenPRs([
-      pr("alice", { number: 1, createdAt: "2026-11-01T09:00:00Z" }),
-      pr("alice", { number: 2, createdAt: "2026-11-15T09:00:00Z", isDraft: true }),
-      pr("alice", { number: 3, createdAt: "2026-11-25T09:00:00Z" }), // 15 days: too new
-      pr("alice", { number: 4, createdAt: "2026-11-01T09:00:00Z", state: "MERGED" }),
-    ], false, asOf);
-
-    expect(stale.map((p) => [p.number, p.ageDays, p.isDraft])).toEqual([[1, 39, false], [2, 25, true]]);
-  });
-
-  test("age is measured to the end of a past --until, else to now", () => {
-    const now = new Date("2026-12-10T12:00:00Z");
-    expect(reportAsOf("2026-11-30", now).toISOString()).toBe("2026-12-01T00:00:00.000Z");
-    expect(reportAsOf("2026-12-10", now)).toEqual(now);
-  });
-});
-
 test("headline counts opened, merged and merged-with-no-review PRs and the median time to first review", () => {
   const r = buildReport([
     pr("alice", { repo: "web", state: "MERGED", mergedAt: "2026-11-03T09:00:00Z", mergedBy: "alice" }),
@@ -153,15 +133,16 @@ test("headline counts opened, merged and merged-with-no-review PRs and the media
   expect(r.headline).toMatchObject({ opened: 3, merged: 2, mergedUnreviewed: 1, medianHoursToFirstReview: 1 });
 });
 
-test("the HTML report escapes titles and logins", () => {
+test("the HTML report escapes logins and omits the stale PR list and headline", () => {
   const html = renderHtml(buildReport([
-    pr("<b>mallory</b>", { title: "<script>alert(1)</script>", createdAt: "2026-10-01T09:00:00Z" }),
+    pr("alice", { createdAt: "2026-10-01T09:00:00Z", reviews: [review("<b>mallory</b>", "APPROVED", "2026-10-02T09:00:00Z")] }),
   ], {
     scope: "acme", since: "2026-10-01", until: "2026-12-10", includeBots: false,
     now: new Date("2026-12-10T00:00:00Z"), timeZone: "UTC",
   }));
 
-  expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  expect(html).not.toContain("Open PRs older than");
+  expect(html).not.toContain("Stale open PRs");
   expect(html).toContain("&lt;b&gt;mallory&lt;/b&gt;");
   expect(html).not.toContain("<script");
 });
@@ -206,7 +187,7 @@ describe("rubber-stamp approvals in the report", () => {
 
   test("buildReport lists PRs whose first approval was a rubber stamp, with the thresholds used", () => {
     const r = buildReport(prs(), opts);
-    expect(r.rubberStamp).toEqual({ minLines: 50, maxHours: 1 });
+    expect(r.rubberStamp).toEqual({ minLines: 50, maxHours: 1.25 });
     expect(r.rubberStamps.map((p) => [p.author, p.finalLines, p.changedFiles, p.hoursToFirstApproval]))
       .toEqual([["bob", 500, 9, 0.5], ["dave", 200, 4, 0.5], ["alice", 51, 3, 1]]);
   });
@@ -251,7 +232,7 @@ describe("approvers (possible rubber stamps, leading, follow-on) in the report",
     }),
   ];
   const section = (html: string) =>
-    html.slice(html.indexOf('<section id="approvals">'), html.indexOf('<section id="stale">'));
+    html.slice(html.indexOf('<section id="approvals">')).split("</section>")[0];
 
   test("buildReport counts approvals per reviewer with the rubber-stamp thresholds it is given", () => {
     expect(buildReport(prs(), opts).approvers).toEqual({
@@ -273,7 +254,11 @@ describe("approvers (possible rubber stamps, leading, follow-on) in the report",
     expect(html).toContain("not as a verdict");
     expect(html).toMatch(/<th[^>]*>Possible rubber stamps<\/th>/);
     expect(html).toContain("<th scope=\"col\" class=\"num\">Rubber-stamp %</th>");
-    expect(html).toContain("<th scope=\"col\" class=\"num\">Follow-on %</th>");
+    expect(html).toContain(">Leading %</th>");
+    const row = (login: string) => html.split("<tr>").find((line) => line.includes(`>${login}<`))!
+      .split("</tr>")[0].replace(/<[^>]*>/g, " ").trim().split(/\s+/);
+    expect(row("carol")).toEqual(["carol", "1", "0", "0%", "1", "100%", "0", "0%"]);
+    expect(row("bob")).toEqual(["bob", "1", "1", "100%", "0", "–", "0", "–"]);
     expect(html.indexOf(">bob<")).toBeLessThan(html.indexOf(">carol<"));
     expect(html).toContain("&lt;i&gt;dave&lt;/i&gt;");
     expect(html).not.toContain("<i>dave</i>");
@@ -293,4 +278,25 @@ describe("approvers (possible rubber stamps, leading, follow-on) in the report",
   test("the HTML section says None when nothing was approved", () => {
     expect(section(renderHtml(buildReport([pr("alice")], opts)))).toContain("<p>None.</p>");
   });
+});
+
+test("reviewer load times each person's first review per PR, including unsolicited reviews", () => {
+  const r = buildReport([
+    pr("alice", {
+      readyForReviewAt: "2026-11-02T11:00:00Z",
+      reviews: [
+        { ...review("bob", "APPROVED", "2026-11-02T16:00:00Z"), createdAt: "2026-11-02T12:30:00Z" },
+        review("carol", "COMMENTED", "2026-11-02T12:00:00Z"),
+        review("bob", "CHANGES_REQUESTED", "2026-11-02T13:00:00Z"),
+      ],
+    }),
+    pr("alice", { reviews: [review("bob", "COMMENTED", "2026-11-02T15:00:00Z")] }),
+  ], {
+    scope: "acme", since: "2026-11-01", until: "2026-11-30", includeBots: false,
+    now: new Date("2026-12-01T00:00:00Z"), timeZone: "UTC",
+  });
+  expect(r.load.reviewers).toEqual([
+    { login: "bob", prs: 2, medianTurnaroundHours: 3.75 },
+    { login: "carol", prs: 1, medianTurnaroundHours: 1 },
+  ]);
 });

@@ -107,7 +107,7 @@ describe("submitted reviews", () => {
     const r = build([
       pr("bob", {
         createdAt: "2026-11-02T09:00:00Z", readyForReviewAt: "2026-11-02T13:00:00Z",
-        reviews: [review("alice", "APPROVED", "2026-11-02T15:00:00Z")],
+        reviews: [{ ...review("alice", "APPROVED", "2026-11-02T15:00:00Z"), createdAt: "2026-11-02T14:00:00Z" }],
       }),
       pr("carol", {
         createdAt: "2026-11-04T09:00:00Z",
@@ -115,10 +115,10 @@ describe("submitted reviews", () => {
       }),
     ]);
     expect(r.reviews.prs.map((p) => [p.author, p.turnaroundHours, p.startEvent])).toEqual([
-      ["bob", 2, "ready for review"],
+      ["bob", 1, "ready for review"],
       ["carol", 10, "created"],
     ]);
-    expect(r.reviews.medianTurnaroundHours).toBe(6);
+    expect(r.reviews.medianTurnaroundHours).toBe(5.5);
   });
 
   test("several reviews on one PR all count in the totals, but only the first gives turnaround", () => {
@@ -175,6 +175,10 @@ describe("submitted reviews", () => {
       }),
     ]);
     expect([r.reviews.leadingApprovals, r.reviews.followOnApprovals]).toEqual([1, 1]);
+    const html = renderUserHtml(r);
+    expect(html).toContain("1 of 2 (50%)");
+    expect(html).toContain("(leading)");
+    expect(html).toContain("(follow-on)");
   });
 
   test("dismissed reviews are counted on their own", () => {
@@ -384,4 +388,25 @@ describe("personal review recap", () => {
     const r = build([pr("alice", { reviews: [review("bob", "APPROVED", "2026-11-02T10:00:00Z")] })]);
     expect(renderUserHtml(r)).not.toContain("Your review recap");
   });
+});
+
+test("personal turnaround shows timed PR counts and fastest repositories first", () => {
+  const { reviews } = build([
+    pr("bob", { reviews: [review("alice", "APPROVED", "2026-11-02T17:00:00Z")] }),
+    pr("bob", { reviews: [review("alice", "COMMENTED", "2026-11-02T13:00:00Z")] }),
+    pr("bob", { repo: "api", reviews: [review("alice", "COMMENTED", "2026-11-02T11:00:00Z")] }),
+    pr("bob", {
+      createdAt: "2026-10-20T09:00:00Z",
+      reviews: [
+        review("alice", "COMMENTED", "2026-10-21T09:00:00Z"),
+        review("alice", "APPROVED", "2026-11-02T09:00:00Z"),
+      ],
+    }),
+  ]);
+  expect(reviews.timedPRs).toBe(3);
+  expect(reviews.medianTurnaroundHours).toBe(4);
+  expect(reviews.turnaroundByRepo).toEqual([
+    { repo: "api", timedPRs: 1, medianTurnaroundHours: 2 },
+    { repo: "web", timedPRs: 2, medianTurnaroundHours: 6 },
+  ]);
 });

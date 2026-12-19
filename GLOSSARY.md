@@ -36,18 +36,27 @@ _Avoid_: No review, unreviewed (as a loose adjective for "nobody looked")
 Hours from when a pull request started waiting for review to its first **Review**. A PR opened as a draft starts waiting when it is marked ready for review; time spent as a draft doesn't count. A **Review** given while the PR was still a draft is timed from creation.
 _Avoid_: Response time measured from creation (for draft PRs)
 
+**Reviewer turnaround**:
+Hours from when a PR was ready for review to the earliest start of a submitted **Review** by that person, including unsolicited reviews. The clock starts at PR creation if the PR opened ready or the reviewer started while it was a draft. GitHub’s review creation time estimates when the reviewer started. If it is missing or later than submission, the report uses submission time instead.
+
 **Time to first approval**:
 Hours from when a pull request started waiting for review (the same start as **Time to first review**) to its first **Review** in state approved. Approvals by the author don't count, and bot approvals count only with `--include-bots`. Comments and change requests before it don't stop the clock.
 _Avoid_: Approval time measured from creation (for draft PRs), time to first review (for approvals)
 
 **Rubber-stamp approval**:
-An approval given soon after a large pull request started waiting for review: by default, on a PR of more than 50 lines (final PR size: additions + deletions as the PR stands now) within 1 hour. It measures elapsed time only, so it is a prompt to look at the PR and its review context, not a verdict on the review. It is counted per reviewer (who gave it), and a PR whose first approval was one is flagged in `--json`.
+An approval given soon after a large pull request started waiting for review: by default, on a PR of more than 50 lines (final PR size: additions + deletions as the PR stands now) within 75 minutes. It measures elapsed time only, so it is a prompt to look at the PR and its review context, not a verdict on the review. It is counted per reviewer (who gave it), and a PR whose first approval was one is flagged in `--json`.
 _Avoid_: Bad review, lazy approval
 
 **Leading approval**:
-The first approval on a pull request, in the order approvals were submitted, that is not a **Rubber-stamp approval**, including one that comes after only rubber stamps. The same approvals count as for **Time to first approval** (not the author's; bots only with `--include-bots`), only each person's first approval on the PR counts, and dismissed approvals never count.
+The first approval on a pull request, in the order approvals were submitted, that is not a **Rubber-stamp approval**, including one that comes after only rubber stamps. The same approvals count as for **Time to first approval** (not the author's; bots only with `--include-bots`), only each person's first approval on the PR counts, and dismissed approvals never count. Leading percentage is the share of a reviewer’s leading plus follow-on approvals that they led.
 _Avoid_: First approval (the first one may be a rubber stamp)
 
 **Follow-on approval**:
 An approval, not a **Rubber-stamp approval**, given after someone else had already given a **Leading approval** on the same pull request. It is counted per reviewer, as a share of their leading plus follow-on approvals. Which commit an approval was made on isn't fetched, so an approval given after new commits still counts as a follow-on.
 _Avoid_: Second approval, redundant approval
+
+**Review request**:
+A request for one person to review a PR. It remains active until that person submits a **Review** or the request is removed. A later request starts another wait. Team requests are excluded. An **Unsolicited review** in request reports means a person's first review on a PR came without an active individual request.
+
+**Request response time**:
+Elapsed hours from an individual **Review request** to the requested person's next submitted **Review** while the request was active. Only answered requests contribute to the median.
