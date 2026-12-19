@@ -7,6 +7,7 @@
 import { parseArgs } from "node:util";
 import { DEFAULT_RUBBER_STAMP, type PR, type RubberStampThresholds } from "./aggregate.ts";
 import { esc, renderHtml, renderUserHtml, type Served } from "./html.ts";
+import { seasonality } from "./seasonality.ts";
 import { buildPeople, prsCreatedInRange } from "./people.ts";
 import { toPR } from "./pr-node.ts";
 import { buildReport } from "./report.ts";
@@ -58,6 +59,8 @@ function syncFlags(t: SyncTarget): string {
 }
 
 type Loaded = {
+  explicitSince?: string;
+  activity: ReturnType<typeof seasonality>;
   stored: TargetCoverage[];
   targets: SyncTarget[];
   /** Filtered stored PRs: created in the range, or older and updated in it. */
@@ -71,7 +74,7 @@ type Loaded = {
 };
 
 /** Everything a page needs from the store for one query, or why it can't be answered (as HTML). */
-function fromStore(o: HandlerOptions, q: ServeQuery): Loaded | { error: string } {
+function fromStore(o: HandlerOptions, q: ServeQuery, login: string | null, explicitSince?: string): Loaded | { error: string } {
   const stored = o.store.targets();
   const unknown = q.targets.find((t) => !stored.some((c) => c.target.toLowerCase() === t.toLowerCase()));
   if (unknown) {
@@ -91,6 +94,11 @@ function fromStore(o: HandlerOptions, q: ServeQuery): Loaded | { error: string }
   const scope = scopeLabel(owners);
   return {
     stored, targets, prs, scope,
+    explicitSince,
+    activity: seasonality(o.store, targets, {
+      ...q, keep: filter.keep, login: login ?? undefined,
+      since: explicitSince,
+    }),
     describedScope: describeScope({ org: scope, repos: repos.repos.map(label), excludeRepos: [] }),
     warnings: offlineWarnings(o.store, targets, q.since, (t) => `run bun stats ${syncFlags(t)} --since ${q.since}`)
       .map((w) => `<p class="warn">${esc(w)}</p>`).join(""),
@@ -112,7 +120,7 @@ function filterForm(path: string, q: ServeQuery, stored: TargetCoverage[], autho
   const text = (name: string, label: string, values: string[], hint: string) =>
     `<label>${label}<input type="text" name="${name}" value="${esc(values.join(", "))}" placeholder="${esc(hint)}"></label>`;
   return `<form method="get" action="${esc(path)}" class="filters">` +
-    `<label>Created from<input type="date" name="since" value="${esc(q.since)}"></label>` +
+    `<label>Created from${q.since ? "" : " (90d default)"}<input type="date" name="since" value="${esc(q.since)}"></label>` +
     `<label>to<input type="date" name="until" value="${esc(q.until)}"></label>` +
     text("repo", "Repos", q.repos, "all") +
     (authors ? text("author", "Authors", q.authors, "all") : "") +
@@ -125,12 +133,16 @@ function filterForm(path: string, q: ServeQuery, stored: TargetCoverage[], autho
  * Links and the filter form for a served page at `path`. Person links drop the
  * author filter: a person's page picks their own PRs and reviews, as `--user` does.
  */
-const served = (path: string, q: ServeQuery, { stored, warnings }: Loaded): Served => ({
-  top: filterForm(path, q, stored, path === "/") + warnings,
-  overviewHref: queryHref("/", q),
-  personHref: (login) => queryHref(`/person/${encodeURIComponent(login)}`, q, { authors: [] }),
-  repoHref: (repo) => queryHref("/", q, { repos: [repo] }),
-});
+function served(path: string, query: ServeQuery, { stored, warnings, explicitSince }: Loaded): Served {
+  // Keep an omitted start date implicit when navigating or changing repo filters.
+  const q = { ...query, since: explicitSince ?? "" };
+  return {
+    top: filterForm(path, q, stored, path === "/") + warnings,
+    overviewHref: queryHref("/", q),
+    personHref: (login) => queryHref(`/person/${encodeURIComponent(login)}`, q, { authors: [] }),
+    repoHref: (repo) => queryHref("/", q, { repos: [repo] }),
+  };
+}
 
 /** The team report with a linked People table: `/`. */
 /** The options personal reports take, for both the People table and a person page. */
@@ -145,14 +157,14 @@ function overview(o: HandlerOptions, q: ServeQuery, d: Loaded, now: Date): strin
     rubberStamp: o.rubberStamp,
   });
   const people = buildPeople(d.prs, personOptions(o, q, d, now));
-  return renderHtml(report, people, { dataAsOf: d.dataAsOf, served: served("/", q, d) });
+  return renderHtml(report, people, { dataAsOf: d.dataAsOf, seasonality: d.activity, served: served("/", q, d) });
 }
 
 /** One person's report, as `--user`: `/person/<login>`. */
 function person(o: HandlerOptions, q: ServeQuery, d: Loaded, now: Date, login: string): string {
   const report = buildUserReport(d.prs, { ...personOptions(o, q, d, now), login });
   const path = `/person/${encodeURIComponent(login)}`;
-  return renderUserHtml(report, { dataAsOf: d.dataAsOf, served: served(path, q, d) });
+  return renderUserHtml(report, { dataAsOf: d.dataAsOf, seasonality: d.activity, served: served(path, q, d) });
 }
 
 /** The login in `/person/<login>`; undefined for any other path or a malformed escape. */
@@ -180,7 +192,7 @@ export function createHandler(o: HandlerOptions): (req: Request) => Response {
     const parsed = parseQuery(url.searchParams, now);
     if ("error" in parsed) return messagePage(esc(parsed.error), 400);
     const q = login === null ? parsed.query : { ...parsed.query, authors: [] };
-    const d = fromStore(o, q);
+    const d = fromStore(o, q, login, url.searchParams.get("since")?.trim() || undefined);
     if ("error" in d) return messagePage(d.error, 400);
     if (!d.stored.length) {
       return messagePage(`The PR store at ${esc(o.storePath)} is empty. Run <code>bun stats</code> to sync it first.`);
