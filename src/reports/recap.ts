@@ -36,6 +36,14 @@ function winner<T extends { login: string }>(people: T[], score: (p: T) => numbe
   return first ? { ...first, tied: rest.filter(p => score(p) === score(first)).length } : null;
 }
 
+// Compare frequent reviewers when their counts stand apart. With similar
+// counts (e.g. 12, 10, 6), everyone above the minimum competes on speed.
+function fastestReviewer(partners: Partner[]) {
+  const ranked = partners.filter(p => p.received >= MIN_SPEED_PRS).sort((a, b) => b.received - a.received);
+  const gap = ranked.findIndex((p, i) => i > 0 && p.received < ranked[i - 1].received / 2);
+  return winner(gap < 0 ? ranked : ranked.slice(0, gap), p => -p.medianHours);
+}
+
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
@@ -321,7 +329,7 @@ export function buildRecap(
       events: rhythm.events, ...code, medianLines: median(records.map(r => finalPRSize(r.pr))),
     }),
     mvp: winner(partners.filter(p => p.received >= 2), p => p.received),
-    fastest: winner(partners.filter(p => p.received >= MIN_SPEED_PRS), p => -p.medianHours),
+    fastest: fastestReviewer(partners),
     soulmate: winner(partners.filter(p => p.given >= 2 && p.received >= 2), p => Math.min(p.given, p.received)),
     secretAdmirer: winner(secretAdmirers(opened.filter(pr => !pr.isBot)).filter(p => p.approved >= 2), p => p.approved),
     ...compare({ opened, reviewed }, previous),

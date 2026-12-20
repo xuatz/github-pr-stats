@@ -263,7 +263,20 @@ describe("personal review recap", () => {
     const r = build([...opened, opened[0]], { includeBots: true });
     expect(r.recap.mvp).toMatchObject({ login: "bob", received: 6 });
     expect(r.recap.fastest).toMatchObject({ login: "carol", medianHours: 0.25, received: 5 });
-    expect(renderUserHtml(r)).toContain("15 min to their first review across 5 PRs");
+    expect(renderUserHtml(r)).toContain("They reviewed 5 of your 6 PRs. You waited a median of 15 min for their first review.");
+  });
+
+  test("Speed demon prioritizes frequent reviewers when their PR counts stand apart", () => {
+    const report = (bob: number, carol: number) => build(Array.from({ length: 215 }, (_, i) => pr("alice", {
+      reviews: [
+        ...(i < 6 ? [review("dan", "APPROVED", "2026-11-02T09:07:00Z")] : []),
+        ...(i < carol ? [review("carol", "COMMENTED", "2026-11-02T09:15:00Z")] : []),
+        ...(i < bob ? [review("bob", "APPROVED", "2026-11-02T10:00:00Z")] : []),
+      ],
+    })));
+
+    expect(report(75, 62).recap.fastest).toMatchObject({ login: "carol", received: 62 });
+    expect(report(12, 10).recap.fastest).toMatchObject({ login: "dan", received: 6 });
   });
 
   test("the strongest partnership maximizes the smaller count, including reviews of older PRs", () => {
@@ -293,7 +306,7 @@ describe("personal review recap", () => {
     expect(r.recap).toMatchObject({ rescues: 1, authors: 2, repos: 2 });
   });
 
-  test("hall of fame links a multi-record PR once and counts every submitted review", () => {
+  test("personal JSON keeps multi-record PRs even when the profile has no highlights", () => {
     const hit = pr("alice", { title: "Fix <header> & footer", state: "MERGED", mergedAt: "2026-11-12T09:00:00Z",
       reviews: [
         review("bob", "COMMENTED", "2026-11-02T10:00:00Z"),
@@ -301,12 +314,11 @@ describe("personal review recap", () => {
         review("carol", "APPROVED", "2026-11-04T10:00:00Z"),
       ],
     });
-    const html = renderUserHtml(build([hit, pr("alice")])).split('<section id="authored">')[0];
-    expect(html.split(hit.url)).toHaveLength(2);
-    expect(html).toContain("Fix &lt;header&gt; &amp; footer");
-    expect(html).toContain("2 reviewers");
-    expect(html).toContain("3 submitted");
-    expect(html).toContain("10.0d to merge");
+    const r = build([hit, pr("alice")]);
+    expect(r.recap.stories).toEqual([
+      expect.objectContaining({ url: hit.url, reviewers: 2, reviews: 3, hoursToMerge: 240 }),
+    ]);
+    expect(renderUserHtml(r)).not.toContain("Your review recap");
   });
 
   test("first on the scene and raised the bar count the person's own review stories", () => {
@@ -328,27 +340,30 @@ describe("personal review recap", () => {
     expect(html).toContain("Raised the bar");
   });
 
-  test("hall of fame adds comebacks, heavyweights and a speedrun among reviewed merges", () => {
+  test("the profile and shareable card highlight only the comeback among merged PR records", () => {
     const merged = (createdAt: string, mergedAt: string, reviews: Review[], fields: Partial<PR> = {}) =>
       pr("alice", { createdAt, mergedAt, state: "MERGED", reviews, ...fields });
     const ok = (at: string) => review("bob", "APPROVED", at);
     const comeback = merged("2026-11-02T09:00:00Z", "2026-11-03T09:00:00Z", [
       review("bob", "CHANGES_REQUESTED", "2026-11-02T10:00:00Z"),
       review("bob", "CHANGES_REQUESTED", "2026-11-02T12:00:00Z"), ok("2026-11-02T14:00:00Z"),
-    ]);
+    ], { title: "Fix <header> & footer" });
     const heavy = merged("2026-11-04T09:00:00Z", "2026-11-04T19:00:00Z", [ok("2026-11-04T10:00:00Z")],
       { additions: 900, deletions: 100 });
     const quick = merged("2026-11-05T09:00:00Z", "2026-11-05T09:30:00Z", [ok("2026-11-05T09:10:00Z")]);
     const unreviewed = merged("2026-11-06T09:00:00Z", "2026-11-06T09:01:00Z", []);
 
-    const recap = (prs: PR[]) => renderUserHtml(build(prs)).split('<section id="authored">')[0];
-    const html = recap([comeback, heavy, quick, unreviewed]);
-    expect(html).toContain("Comeback · merged after 2 change requests");
-    expect(html).toContain("Heavyweight · 1,000 lines");
-    expect(html).toContain("Speedrun · reviewed and merged in 30 min");
-    expect(html).not.toContain(unreviewed.url);
+    const r = build([comeback, heavy, quick, unreviewed]);
+    for (const html of [renderUserHtml(r).split('<section id="reviews">')[0], renderCardHtml(r)]) {
+      expect(html).toContain("Comeback");
+      expect(html).toContain(comeback.url);
+      expect(html).toContain("Merged after 2 change requests. Fix &lt;header&gt; &amp; footer");
+      expect(html).not.toMatch(/PR hall of fame|Most reviews|Heavyweight|Speedrun|Code footprint/);
+    }
+    expect(r.recap.stories).toContainEqual(expect.objectContaining({ url: heavy.url, lines: 1000 }));
+    expect(r.recap.stories).toContainEqual(expect.objectContaining({ url: quick.url, speedrunHours: 0.5 }));
     // Two reviewed merges are too few for a speedrun to mean anything.
-    expect(recap([comeback, quick, unreviewed])).not.toContain("Speedrun");
+    expect(build([comeback, quick, unreviewed]).recap.stories.some(p => p.speedrunHours !== undefined)).toBe(false);
   });
 
   test("rhythm facts use the chosen time zone", () => {

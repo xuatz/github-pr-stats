@@ -414,9 +414,7 @@ const RECAP_CSS = `
 .awards dt{font-weight:600;font-size:.9rem}
 .awards dd{margin:4px 0 0;font-size:.9rem}
 .awards strong{font-size:1.25rem}.awards small{font-weight:400;font-size:.8rem}
-#recap ul{list-style:none;padding:0;margin:0}
-#recap li{padding:8px 0;border-top:1px solid var(--grid)}
-#recap li strong,#recap details{font-size:.85rem}
+#recap details{font-size:.85rem}
 #recap h3{margin:20px 0 8px}
 .persona{font-size:1.05rem;margin:0 0 4px}
 `;
@@ -663,7 +661,7 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
   if (mvp) card("🏆", "Your MVP", name(mvp), `Reviewed ${mvp.received} of your ${opened} PRs`);
   if (fastest) {
     card("⚡", "Speed demon", name(fastest),
-      `Median of ${duration(fastest.medianHours)} to their first review across ${fastest.received} PRs`);
+      `They reviewed ${fastest.received} of your ${opened} PRs. You waited a median of ${duration(fastest.medianHours)} for their first review.`);
   }
   if (soulmate) card("🤝", "Coding soulmate", name(soulmate),
     `You reviewed ${soulmate.given} of their PRs. They reviewed ${soulmate.received} of yours.`);
@@ -714,36 +712,30 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
   }
 
   group("Your code");
-  if (code.merged >= 3) {
-    const cleaner = code.deletions > code.additions;
-    card(cleaner ? "🧹" : "✍️", cleaner ? "Spring cleaner" : "Code footprint",
+  const comeback = stories.find(p => p.changeRequests);
+  if (comeback) card("🥊", "Comeback", prLink(comeback),
+    `Merged after ${comeback.changeRequests} change requests. ${esc(comeback.title)}`);
+  if (code.merged >= 3 && code.deletions > code.additions) {
+    card("🧹", "Spring cleaner",
       `+${code.additions.toLocaleString("en-US")} / −${code.deletions.toLocaleString("en-US")}`,
       `Lines added and removed across ${plural(code.merged, "merged PR")}.`);
   }
 
-  const rows = stories.map(p => {
-    const records = [
-      p.reviewers && `Biggest crowd · ${p.reviewers} reviewers`,
-      p.reviews && `Most reviews · ${p.reviews} submitted`,
-      p.hoursToMerge && `Longest journey · ${fmtH(p.hoursToMerge)} to merge`,
-      p.changeRequests && `Comeback · merged after ${p.changeRequests} change requests`,
-      p.lines && `Heavyweight · ${p.lines.toLocaleString("en-US")} lines`,
-      p.speedrunHours !== undefined && `Speedrun · reviewed and merged in ${duration(p.speedrunHours)}`,
-    ].filter(Boolean);
-    return `<li><strong>${records.join(" &nbsp; / &nbsp; ")}</strong><br>${prLink(p)} ${esc(p.title)}</li>`;
-  });
   const filled = groups.filter(([, c]) => c.length);
-  if (!filled.length && !rows.length) return "";
+  const persona = standalone ? "" : personaLine(r);
+  if (!filled.length && !persona) return "";
 
-  const highlights = `<section id="recap"><h2>Your review recap</h2>` + (standalone ? "" : personaLine(r)) +
-    filled.map(([title, c]) => `<h3>${title}</h3><dl class="awards">${c.join("")}</dl>`).join("") +
-    (rows.length ? `<h3>PR hall of fame</h3><ul>${rows.join("")}</ul>` : "");
+  const highlights = `<section id="recap"><h2>Your review recap</h2>` + persona +
+    filled.map(([title, c]) => `<h3>${title}</h3><dl class="awards">${c.join("")}</dl>`).join("");
   if (standalone) return highlights + "</section>";
   return highlights + `<details><summary>How the highlights work</summary><p>Only people count here, even when bots are included elsewhere. ` +
     `We count PRs you opened in this period and reviews you submitted in this period, including on older PRs. ` +
     `Each partnership counts distinct PRs. Coding soulmate uses the smaller of the two counts. ` +
-    `Speed demon compares reviewers with at least ${MIN_SPEED_PRS} PRs, timed from ready for review or creation, ` +
-    `including any time before a review was requested. Secret admirer counts PRs approved by someone who was never ` +
+    `For Speed demon, we rank people who reviewed at least ${MIN_SPEED_PRS} of your PRs by PR count, highest first. ` +
+    `We stop before the first person who reviewed less than half as many as the person above them. ` +
+    `The shortest median wait for a first submitted review wins. ` +
+    `The clock starts when your PR is ready for review, or when you opened it if it was never a draft or they reviewed it as a draft. ` +
+    `That includes any time before you requested a review. Secret admirer counts PRs approved by someone who was never ` +
     `individually requested on them; a team request counts as asking every member, so PRs with one are left out. ` +
     `${changes ? "New friendships and the comparison use the previous period of the same length. " : ""}Rhythm facts use ${esc(rhythm.timeZone)} and count each PR ` +
     `opened and each review submitted; a streak skips weekends. Line counts are each merged PR's final size, ` +
@@ -918,7 +910,7 @@ p,h2{margin:0}h2{margin-bottom:16px}h3{margin:26px 0 8px}
 ${RECAP_CSS}
 .awards div{flex-basis:220px}.awards div:nth-child(2n){background:#e5f8f1}.muted,footer{color:var(--muted)}
 a{color:#3149aa}footer{padding-top:20px;padding-bottom:20px;border-top:1px solid var(--grid);font-size:.85rem;overflow-wrap:anywhere}
-@media print{body{padding:0}main{box-shadow:none}header,.totals dd,header small{color:inherit}li,.awards div{break-inside:avoid}}
+@media print{body{padding:0}main{box-shadow:none}header,.totals dd,header small{color:inherit}.awards div{break-inside:avoid}}
 </style></head>
 <body><main><header><small>${title}</small><h1>@${esc(r.login)}</h1>
 <p>${esc(r.since)} to ${esc(r.until)}</p>
