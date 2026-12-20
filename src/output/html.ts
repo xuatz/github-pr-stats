@@ -410,10 +410,13 @@ function approvals(r: Report, o: RenderOptions) {
 const RECAP_CSS = `
 #recap{overflow-wrap:anywhere}
 .awards{display:flex;flex-wrap:wrap;gap:12px;margin:0}
-.awards div{flex:1 1 250px;background:var(--surface);padding:14px 16px;border-radius:10px}
+.awards div{flex:1 1 250px;display:flex;flex-direction:column;background:var(--surface);padding:14px 16px;border-radius:10px}
 .awards dt{font-weight:600;font-size:.9rem}
 .awards dd{margin:4px 0 0;font-size:.9rem}
 .awards strong{font-size:1.25rem}.awards small{font-weight:400;font-size:.8rem}
+.awards .runners-up{margin-top:auto;padding-top:10px;font-size:.825rem}
+.runners-up ul{list-style:none;margin:0;padding:7px 0 0;border-top:1px solid var(--grid)}
+.runners-up li+li{margin-top:3px}
 #recap details{font-size:.85rem}
 #recap h3{margin:20px 0 8px}
 .persona{font-size:1.05rem;margin:0 0 4px}
@@ -651,22 +654,33 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
   const groups: [string, string[]][] = [];
   let cards: string[] = [];
   const group = (title: string) => groups.push([title, cards = []]);
-  const card = (icon: string, label: string, value: string, detail: string) =>
+  const card = (icon: string, label: string, value: string, detail: string, extra = "") =>
     cards.push(`<div><dt><span aria-hidden="true">${icon}</span> ${label}</dt><dd><strong>${value}</strong></dd>` +
-      `<dd>${detail}</dd></div>`);
+      `<dd>${detail}</dd>${extra}</div>`);
   const name = (p: { login: string; tied: number }) => who(p.login, o) +
     (p.tied ? ` <small class="muted">(tied with ${p.tied} more)</small>` : "");
+  const runnersUp = <T extends { login: string; rank: number }>(people: T[], metric: (p: T) => string) => {
+    if (!people.length) return "";
+    const medals = ["🥇", "🥈", "🥉"];
+    const rows = people.map(p => `<li><span role="img" aria-label="Rank ${p.rank}">${medals[p.rank - 1]}</span> ` +
+      `${who(p.login, o)} · ${metric(p)}</li>`);
+    return `<dd class="runners-up muted"><ul>${rows.join("")}</ul></dd>`;
+  };
 
   group("Your people");
-  if (mvp) card("🏆", "Your MVP", name(mvp), `Reviewed ${mvp.received} of your ${opened} PRs`);
+  if (mvp) card("🏆", "Your MVP", name(mvp), `Reviewed ${mvp.received} of your ${opened} PRs`,
+    runnersUp(mvp.runnersUp, p => `${p.received} PRs`));
   if (fastest) {
     card("⚡", "Speed demon", name(fastest),
-      `They reviewed ${fastest.received} of your ${opened} PRs. You waited a median of ${duration(fastest.medianHours)} for their first review.`);
+      `They reviewed ${fastest.received} of your ${opened} PRs. You waited a median of ${duration(fastest.medianHours)} for their first review.`,
+      runnersUp(fastest.runnersUp, p => `${duration(p.medianHours)} median`));
   }
   if (soulmate) card("🤝", "Coding soulmate", name(soulmate),
-    `You reviewed ${soulmate.given} of their PRs. They reviewed ${soulmate.received} of yours.`);
+    `You reviewed ${soulmate.given} of their PRs. They reviewed ${soulmate.received} of yours.`,
+    runnersUp(soulmate.runnersUp, p => `${p.given} of theirs, ${p.received} of yours`));
   if (secretAdmirer) card("💌", "Secret admirer", name(secretAdmirer),
-    `Approved ${secretAdmirer.approved} of your PRs without being asked to review them`);
+    `Approved ${secretAdmirer.approved} of your PRs without being asked to review them`,
+    runnersUp(secretAdmirer.runnersUp, p => `${p.approved} PRs approved`));
   if (newFriends?.length) card("🌱", "New friendships", plural(newFriends.length, "new collaborator"),
     `${someOf(newFriends, (login) => who(login, o))}: you reviewed each other's PRs this period but not in the one before.`);
 

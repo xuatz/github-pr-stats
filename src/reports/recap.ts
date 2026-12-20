@@ -30,10 +30,15 @@ type Partner = { login: string; received: number; given: number; medianHours: nu
 /** One period's recap inputs: PRs the person opened in it, and PRs they reviewed in it. */
 export type Period = { opened: PR[]; reviewed: Reviewed[] };
 
-// Name one winner and say when it's a tie. Never depend on store order.
+// Show up to three people. Ties share a rank, with names in a stable order.
 function winner<T extends { login: string }>(people: T[], score: (p: T) => number) {
   const [first, ...rest] = people.sort((a, b) => score(b) - score(a) || a.login.localeCompare(b.login));
-  return first ? { ...first, tied: rest.filter(p => score(p) === score(first)).length } : null;
+  if (!first) return null;
+  const tied = rest.filter(p => score(p) === score(first)).length;
+  const runnersUp = rest.slice(0, 2).map(p => ({
+    ...p, rank: people.findIndex(other => score(other) === score(p)) + 1,
+  }));
+  return { ...first, tied, runnersUp };
 }
 
 // Compare frequent reviewers when their counts stand apart. With similar

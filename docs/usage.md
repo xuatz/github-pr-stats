@@ -91,6 +91,8 @@ The console, HTML reports and JSON `requests` field cover individual requests on
 
 The person page and `--user --html` show a review recap above the detailed tables. The personal JSON includes the same highlights under `recap`. Bots are always excluded from highlights and cards.
 
+The first four awards show the winner and up to two more eligible people on both the recap and the shareable card. Ties share a medal, with names in alphabetical order. In JSON, each award includes the additional people and their ranks in `runnersUp`.
+
 - **Your MVP** reviewed the most distinct PRs you opened (at least two). Both MVP and Speed demon count reviews so far on PRs you opened in the selected period.
 - **Speed demon** goes to the reviewer with the shortest median wait for their first submitted review. We rank reviewers by how many of your PRs they reviewed (at least five), highest first. We stop before the first reviewer whose count is less than half the previous count. For example, with counts of 21, 15 and 6, only the first two compete. With 12, 10 and 6, all three compete. The clock starts when the PR is ready for review and stops when that person submits their first review. If the PR was never a draft or they reviewed it as a draft, the clock starts when you opened it.
 - **Coding soulmate** maximizes the smaller of the two counts of PRs reviewed for each other, with at least two in each direction.
