@@ -211,6 +211,22 @@ describe("HTML People section", () => {
 });
 
 describe("JSON users", () => {
+  test("personal reports include unanswered requests and count missing histories across the whole scope", () => {
+    const bob = { login: "Bob", isBot: false };
+    const prs = [
+      pr("bob", { requests: { events: [], outstanding: [] } }),
+      pr("alice", { requests: {
+        events: [{ ...bob, at: "2026-11-02T10:00:00Z", removed: false }],
+        outstanding: [bob],
+      } }),
+      pr("carol"), // Legacy row. We cannot know whether Bob was asked.
+    ];
+    expect(buildPeople(prs, opts).users.bob.requests).toMatchObject({
+      total: 3, missing: 1,
+      rows: [{ unanswered: 1, reviewed: 0, requests: [{ number: prs[1].number, status: "Outstanding" }] }],
+    });
+  });
+
   test("maps each login to its personal report, as buildUserReport builds it", () => {
     const prs = [
       pr("alice", { reviews: [review("bob", "APPROVED", "2026-11-02T10:00:00Z")] }),

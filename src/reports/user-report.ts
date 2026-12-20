@@ -112,14 +112,15 @@ const byTime = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
 
 /**
  * The personal report for `opts.login` from already-fetched PRs. Pass every
- * PR you have (the user's own and the ones they reviewed; duplicates and
- * unrelated PRs are fine): it picks out
- * - authored PRs **created** in the range, and
+ * PR in scope so missing request histories count toward coverage, or supply
+ * the person's precomputed requests when building all reports together.
+ * It picks out
+ * - authored PRs and individual requests on PRs **created** in the range, and
  * - the user's **Reviews** **submitted** in the range, on any PR in `prs`
  *   whatever its creation date, never on the user's own PRs.
  * Bot-authored PRs and bot reviews count only with `includeBots`, as in the team report.
  */
-export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport {
+export function buildUserReport(prs: PR[], opts: UserReportOptions, requests?: UserReport["requests"]): UserReport {
   const { includeBots } = opts;
   const rubberStamp = opts.rubberStamp ?? DEFAULT_RUBBER_STAMP;
   const login = opts.login.toLowerCase();
@@ -199,7 +200,7 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions): UserReport 
   reviewedPRs.sort((x, y) => byTime(x.firstReviewAt, y.firstReviewAt));
 
   return {
-    requests: reviewRequests(unique.filter((p) => inRange(p.createdAt)), includeBots, login),
+    requests: requests ?? reviewRequests(unique.filter((p) => inRange(p.createdAt)), includeBots, login),
     login: opts.login, org: opts.org, since: opts.since, until: opts.until, scope: opts.scope,
     includeBots, generatedAt: opts.now.toISOString(), rubberStamp,
     recap: buildRecap(opened, humanReviews, opts.timeZone),

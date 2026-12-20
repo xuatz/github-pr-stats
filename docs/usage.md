@@ -61,7 +61,7 @@ Measured scale (a real run, December 2026): one org with 5,594 PRs created over 
 
 `--user <login>` prints a personal report for one person instead of the team report, in the console, in `--html` and in `--json`. The scope works as usual (see [Scope](#scope): `--org`, `--all-orgs`, `--personal`, `GITHUB_PR_STATS_ORG`, `--my-repos`, plus `--repo`, `--exclude-repo`, `--since`, `--until`, `--include-bots`). `--team`, `--author` and `--exclude-author` pick authors for the team report, so they can't be combined with `--user`: the script exits with an error and the help text. The login is matched case-insensitively.
 
-The header shows the login, the date range and the repository scope. The two main sections use different dates to decide what to include. HTML and JSON also show [review requests](#review-requests).
+The header shows the login, the date range and the repository scope. The report uses PR creation dates for authored PRs and [review requests](#review-requests), and submission dates for reviews.
 
 In HTML, **Review turnaround by repository** shows the 10 fastest median turnarounds by default. Select **Show all** to see the remaining repositories. At the bottom of the page, **PR details** lets you expand **PRs created** and **Reviews by PR** independently. Both lists start collapsed.
 
@@ -74,18 +74,18 @@ Unsolicited reviews count. The review load table uses all PRs created in the ran
 
 The reviews section counts the person's possible rubber-stamp approvals, leading approvals and follow-on approvals, with the same rules and thresholds as the [approvers table](#rubber-stamp-approvers). Bot-authored PRs and bot reviews count only with `--include-bots`, as in the team report. When a section has no activity it says "No matching activity" instead of showing an empty table.
 
-It syncs the scope into the [PR store](#pr-store) like the team report, then reads the person's PRs created in the range and the PRs they reviewed that were updated since `--since`. A PR's last update is never earlier than any review on it, so every review submitted since `--since` is on one of those. With `--json`, the report gets the same `store` field as the team report.
+It reads the same PRs from the [PR store](#pr-store) as the team report, including older PRs updated since `--since` for reviews submitted in range. With `--json`, the report gets the same `store` field as the team report.
 
 `--json` writes the report as built by `buildUserReport()` in [`user-report.ts`](../src/reports/user-report.ts): `{ login, org, since, until, scope, includeBots, generatedAt, rubberStamp, recap, requests, authored: { opened, merged, medianHoursToFirstReview, prs: [...] }, reviews: { prsReviewed, byState: { approved, changesRequested, commented, dismissed }, medianTurnaroundHours, rubberStampApprovals, leadingApprovals, followOnApprovals, leadingShare, followOnShare, prs: [...] } }`. `rubberStamp` holds the thresholds behind the authored PRs' flag.
 
 ### Review requests
 
-The HTML overview, repo and person pages and the JSON `requests` field cover individual requests on PRs **created in range**, through the latest sync. Use the overview to find reviewers who were asked but never reviewed. Select a reviewer on the Report server to see their requests and response times by PR.
+The console, HTML reports and JSON `requests` field cover individual requests on PRs **created in range**, through the latest sync. The team table includes people who were asked but never reviewed, as well as people who reviewed without being asked. Use `--user <login>` or select a reviewer on the Report server to see each request, its status and the response time by PR.
 
 - A request ends at the person's next submitted review or when someone removes the request. Repeated requests while one is active count once. A new request after either outcome starts a new wait. **Median response** uses only answered requests and measures elapsed time from request to submission.
 - **Unanswered** includes outstanding requests on open PRs and requests that went unanswered before a PR closed or merged. Removed requests appear separately. An outstanding request with no matching timeline event has an unknown start.
 - **PRs reviewed** counts distinct PRs. **Unsolicited** counts those where the person's first review had no active individual request. Team requests cannot be attributed to individuals. Bot filtering follows the other review tables.
-- The sync fetches up to 100 request events, 100 outstanding requests and 100 reviews per PR. This section excludes PRs with truncated or missing histories and shows the excluded count. The next online sync [enriches existing PRs](#sync-without-a-report) from the previous store format.
+- The sync fetches up to 100 request events, 100 outstanding requests and 100 reviews per PR. This section excludes PRs with truncated or missing histories. Even for one person, the excluded count covers all eligible PRs in scope because missing history can hide who was asked. The next online sync [enriches existing PRs](#sync-without-a-report) from the previous store format.
 
 ## Personal highlights and shareable cards
 

@@ -1,4 +1,3 @@
-import { reviewRequests } from "./reports/requests.ts";
 import { parseArgs } from "node:util";
 import { Octokit } from "octokit";
 import {
@@ -11,7 +10,7 @@ import { renderHtml, renderUserHtml } from "./output/html.ts";
 import { discoverActiveRepos, type RepoNode, repoListSummary, resolveMyRepos } from "./scope/my-repos.ts";
 import { seasonality } from "./reports/seasonality.ts";
 import { buildPeople, prsCreatedInRange } from "./reports/people.ts";
-import { type RawPullRequest, type SearchResponse, toPR } from "./github/pr-node.ts";
+import { type SearchResponse, toPR } from "./github/pr-node.ts";
 import { buildReport } from "./reports/report.ts";
 import {
   localFilter, needsOrgList, type Owner, type RepoRef, resolveRepoRefs, resolveScope, type ScopeFlags, scopeLabel,
@@ -72,10 +71,10 @@ Options:
   --until <date>       PRs created on/before this date (default: today)
   --include-bots       keep PRs/reviews by bots (excluded by default)
   --user <login>       print a personal report for one person instead of the
-                       team report: their PRs created in the range, and their
-                       reviews submitted in the range (on PRs created any
-                       time). Can't be combined with --team, --author or
-                       --exclude-author
+                       team report. Shows their PRs and review requests on
+                       PRs created in range, plus reviews submitted in range
+                       on PRs of any age. Can't be combined with --team,
+                       --author or --exclude-author
   --rubber-stamp-min-lines <n>
                        flag an approval as a rubber-stamp approval only on
                        PRs over n lines, final PR size (default ${DEFAULT_RUBBER_STAMP.minLines})
@@ -572,6 +571,7 @@ if (import.meta.main && !args.user) {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
   const people = buildPeople(allPRs, personOptions);
+  printReviewRequests(people.requests, false);
   if (args.cards) {
     const recipients = teamMembers || authorFilter.length ? authorFilter : null;
     const cardFilter = localFilter({
@@ -611,7 +611,7 @@ if (import.meta.main && !args.user) {
         {
           scope, owners, since, until, generatedAt: new Date().toISOString(), store: storeJson,
           ...(team && { team: args.team, teamMembers, reviewLoad: team.load }),
-          requests: reviewRequests(prs, args["include-bots"]),
+          requests: people.requests,
           authors,
           reviewers: Object.fromEntries(
             Object.entries(reviewers).map(([k, v]) => [k, {
@@ -679,6 +679,40 @@ function printRunSummary() {
   }
 }
 
+function printReviewRequests({ rows, missing, total }: UserReport["requests"], personal: boolean) {
+  console.log("\n=== Review requests on PRs created in range (through latest sync) ===");
+  if (missing) {
+    console.log(`Excluded ${missing} of ${total} PRs with unavailable or incomplete request or review history.`);
+  }
+  if (!rows.length) {
+    if (!total || missing < total) console.log("No matching activity.");
+    return;
+  }
+  console.table(rows.map((p) => ({
+    reviewer: p.login,
+    requests: p.requests.length,
+    answered: p.answered,
+    unanswered: p.unanswered,
+    removed: p.removed,
+    "median response": fmtH(p.medianResponseHours),
+    "PRs reviewed": p.reviewed,
+    unsolicited: p.unsolicited,
+  })));
+  console.log(
+    "Median response runs from individual request to review submission. Unanswered includes outstanding requests. " +
+      "Unsolicited counts PRs where the first review by that person came without an active individual request.",
+  );
+  if (personal && rows[0].requests.length) {
+    console.table(rows[0].requests.map((req) => ({
+      PR: `${req.repo}#${req.number}`,
+      "requested (UTC)": req.requestedAt?.replace("T", " ").slice(0, 16) ?? "Unknown",
+      status: req.status,
+      response: fmtH(req.responseHours),
+      url: req.url,
+    })));
+  }
+}
+
 // ---------- --user: personal report (issue #27) ----------
 
 /**
@@ -704,13 +738,9 @@ async function runUserReport(o: {
 
   const started = Date.now();
   const { targets, nodes, dataAsOf, storeJson } = await loadFromStore(owners, o.myRepos ? repoFilter : null);
-  const who = login.toLowerCase();
-  const involves = (n: RawPullRequest) =>
-    n.requestEvents?.nodes.some((e) => e.requestedReviewer?.login?.toLowerCase() === who) ||
-    n.reviewRequests?.nodes.some((e) => e.requestedReviewer?.login?.toLowerCase() === who) ||
-    n.author?.login.toLowerCase() === who || n.reviews.nodes.some((r) => r.author?.login.toLowerCase() === who);
-  const prs = nodes.filter((n) => filter.keep(n) && involves(n)).map((n) => toPR(n, showOwner));
-  console.log(`\n${prs.length} PRs involving ${login}, ${offline ? "read" : "synced and read"} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  // Even PRs without a known link to this person may have missing request history.
+  const prs = nodes.filter(filter.keep).map((n) => toPR(n, showOwner));
+  console.log(`\n${prs.length} PRs in scope, ${offline ? "read" : "synced and read"} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 
   const personOptions = {
     login, org, since, until,
@@ -790,6 +820,8 @@ function printUserReport(r: UserReport) {
   } else {
     console.log("No matching activity.");
   }
+
+  printReviewRequests(r.requests, true);
 }
 
 if (import.meta.main && args.user) {
