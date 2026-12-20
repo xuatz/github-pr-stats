@@ -22,6 +22,11 @@ type Options = {
 
 /** Only complete UTC months common to every selected target. Never widen a GitHub sync. */
 export function seasonality(store: PRStore, targets: SyncTarget[], o: Options) {
+  return prepareSeasonality(store, targets, o)?.(o.login) ?? null;
+}
+
+/** Share the store read and rolling windows across a batch of personal reports. */
+export function prepareSeasonality(store: PRStore, targets: SyncTarget[], o: Omit<Options, "login">) {
   let start = Date.parse(o.since ?? "0001-01-01");
   let end = Date.parse(o.until) + DAY;
   if (!targets.length) return null;
@@ -49,13 +54,11 @@ export function seasonality(store: PRStore, targets: SyncTarget[], o: Options) {
       if (isReview(pr, r, o.includeBots)) add(reviewed, r.submittedAt!, r.author!, pr);
     }
   }
-  const login = o.login?.toLowerCase();
   function metric(events: Event[]) {
     // One PR per reviewer within each month, even if they submitted several reviews.
     const rows = new Map<string, number[]>();
     const seen = new Set<string>();
     for (const e of events) {
-      if (login && login !== e.login) continue;
       const i = months.indexOf(iso(e.time).slice(0, 7));
       const key = JSON.stringify([i, e.login, e.pr]);
       if (seen.has(key)) continue;
@@ -76,21 +79,35 @@ export function seasonality(store: PRStore, targets: SyncTarget[], o: Options) {
         const to = next - offset * DAY;
         const from = to - 28 * DAY;
         if (from < start) return [];
-        const scope = new Set<string>(), personal = new Set<string>();
+        const scope = new Set<string>(), counts = new Map<string, number>();
         while (first < events.length && events[first].time < from) first++;
         for (let j = first; j < events.length && events[j].time < to; j++) {
           const e = events[j];
           const key = e.login + ":" + e.pr;
+          if (scope.has(key)) continue;
           scope.add(key);
-          if (e.login === login) personal.add(key);
+          counts.set(e.login, (counts.get(e.login) ?? 0) + 1);
         }
         const index = ((Number(month.slice(5)) - 1) % 6) * 4 + sample;
-        return [{ month, index, date: iso(to - DAY), value: (login ? personal : scope).size / 4, scope: scope.size / 4 }];
+        return [{ month, index, date: iso(to - DAY), counts, scope: scope.size / 4 }];
       });
     });
-    return { rows, totals, points };
+    return (login?: string) => {
+      const row = login ? rows.get(login) : undefined;
+      return {
+        rows: login ? new Map(row ? [[login, row]] : []) : rows,
+        totals: login ? row ?? months.map(() => 0) : totals,
+        points: points.map(({ counts, ...p }) => ({
+          ...p, value: login ? (counts.get(login) ?? 0) / 4 : p.scope,
+        })),
+      };
+    };
   }
-  return { months, login, opened: metric(opened), reviewed: metric(reviewed) };
+  const openings = metric(opened), reviews = metric(reviewed);
+  return (person?: string) => {
+    const login = person?.toLowerCase();
+    return { months, login, opened: openings(login), reviewed: reviews(login) };
+  };
 }
 
 export type Seasonality = NonNullable<ReturnType<typeof seasonality>>;

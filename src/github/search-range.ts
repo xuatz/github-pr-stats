@@ -12,6 +12,12 @@ export const MIN_WINDOW_SECONDS = 60;
 
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 19) + "Z";
 
+/** A real calendar date as YYYY-MM-DD. */
+export const isDate = (s: string) => {
+  const t = Date.parse(s + "T00:00:00Z");
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s;
+};
+
 /** `--since`/`--until` as whole UTC days: `since` from 00:00:00Z, `until` through 23:59:59Z. */
 export const dayWindow = (since: string, until: string): SearchWindow => ({
   from: `${since}T00:00:00Z`,

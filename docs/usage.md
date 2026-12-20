@@ -18,8 +18,20 @@ bun run stats --my-repos --org my-org                   # ...only those in my-or
 bun run stats --org my-org --offline                    # report from the PR store, no sync
 bun run stats --help
 bun run sync --org my-org --since 2021-12-20             # resumable history sync, no report
+bun run tui                                             # choose reports and people offline
 bun run serve                                           # browse the PR store at http://localhost:4319
 ```
+
+## Offline report picker
+
+Run `bun run tui` in a terminal. It reads the [PR store](#pr-store) locally without contacting GitHub or looking up credentials. For a different store, use `bun run tui --store <path>`. If the store is empty, sync first with `bun run sync --org my-org --since 2026-01-01`.
+
+1. Choose **Report cards** for shareable highlights, **Personal reports** for detailed PR and review tables, or **Overview** for one combined report covering everyone.
+2. If several sync targets are available, use **Space** to toggle them and **Enter** to continue. Choose a calendar year, the 90 days ending on the latest selected sync date, or custom inclusive UTC dates. Check the sync time and any partial coverage warnings.
+3. For cards and personal reports, type to filter active human authors and reviewers by login. Move with **↑/↓** and press **Tab** to select or deselect a person. Use **Backspace** to change the search. Earlier selections stay checked. Press **Enter** when done. Reviews on other people's PRs still count, including reviews submitted during the period on older PRs.
+4. Choose an output directory and review the recipients. You can edit the list, change the directory or start over. Choose **Generate** to write the files. The picker asks before replacing existing files. Press **Ctrl+C** at any prompt to cancel.
+
+The default directory is `~/pr-reports/<start>_<end>/<kind>/`. Cards and personal reports use `<login>.html` in separate directories. The overview uses `overview.html`. Only the [cards](#personal-highlights-and-shareable-cards) omit detailed tables. Nothing is sent or published.
 
 ## Scope
 

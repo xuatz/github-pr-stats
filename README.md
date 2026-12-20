@@ -1,8 +1,8 @@
 # GitHub PR Stats
 
-A small CLI that measures pull-request and code-review health across a GitHub org: who opens PRs, who reviews them, and who reviews whose. Each run syncs recent changes from GitHub into a local PR store (a SQLite file) and prints a report computed from it. `bun run serve` shows the same reports from that store in your browser on localhost; there is no hosted server.
+A small CLI that measures pull-request and code-review health across a GitHub org: who opens PRs, who reviews them, and who reviews whose. `bun run stats` syncs recent changes from GitHub into a local PR store (a SQLite file) and prints a report computed from it. `bun run serve` shows the same reports from that store in your browser on localhost; there is no hosted server.
 
-Run `bun install` from the repository root with [Bun](https://bun.sh) 1.4.5 or later. The GitHub token comes from `$GITHUB_TOKEN`, or from `gh auth token` if that is unset.
+Run `bun install` from the repository root with [Bun](https://bun.sh) 1.4.5 or later. The offline report picker and local report server need no token. For syncing, the GitHub token comes from `$GITHUB_TOKEN`, or from `gh auth token` if that is unset.
 
 ## Command cheat sheet
 
@@ -12,6 +12,7 @@ Replace `my-org`, `my-repo`, `my-team` (team slug) and `alice` (GitHub login) wi
 | --- | --- |
 | Sync recent changes | `bun run sync --org my-org` |
 | Backfill history or resume an interrupted backfill | `bun run sync --org my-org --since 2021-12-20` |
+| Pick a report and multiple people offline | `bun run tui` |
 | Browse stored reports at [localhost:4319](http://localhost:4319) | `bun run serve` |
 | Entire organization | `bun run stats --org my-org` |
 | One repository | `bun run stats --org my-org --repo my-repo` |
@@ -24,7 +25,9 @@ Replace `my-org`, `my-repo`, `my-team` (team slug) and `alice` (GitHub login) wi
 
 ### Year-end report and individual cards
 
-Generate one HTML report for the organization and a separate `<login>.html` card for each active human author or reviewer.
+Run `bun run tui` to generate cards from synced PRs. Choose **Report cards** and a year, then type to search for a login. Press **Tab** to toggle each person and **Enter** to review your choices. You can also generate detailed personal reports or one overview for everyone. See the [offline report picker](docs/usage.md#offline-report-picker) for details.
+
+To sync and generate one HTML report for the organization and a separate `<login>.html` card for each active human author or reviewer, run the following command.
 
 ```sh
 bun run stats --org my-org --since 2026-01-01 --until 2026-12-31 \
@@ -42,6 +45,7 @@ Run `bun test` and `bun run typecheck` from the repository root. Tests live alon
 ## Repo layout
 
 - [`src/main.ts`](src/main.ts) runs the CLI.
+- [`src/tui/`](src/tui/) runs the offline report picker.
 - [`src/scope/`](src/scope/) selects owners and repos and filters PRs.
 - [`src/github/`](src/github/) handles GitHub search, retries and response caching.
 - [`src/store/`](src/store/) manages the SQLite PR store and incremental sync.

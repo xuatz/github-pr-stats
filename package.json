@@ -8,12 +8,14 @@
   },
   "scripts": {
     "stats": "bun src/main.ts",
+    "tui": "bun src/tui/main.ts",
     "serve": "bun src/server/serve.ts",
     "sync": "bun src/store/sync-cli.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@clack/prompts": "1.9.0",
     "octokit": "4.0.2"
   },
   "devDependencies": {
