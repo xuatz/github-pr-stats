@@ -48,11 +48,11 @@ An approval given soon after a large pull request started waiting for review: by
 _Avoid_: Bad review, lazy approval
 
 **Leading approval**:
-The first approval on a pull request, in the order approvals were submitted, that is not a **Rubber-stamp approval**, including one that comes after only rubber stamps. The same approvals count as for **Time to first approval** (not the author's; bots only with `--include-bots`), only each person's first approval on the PR counts, and dismissed approvals never count. Leading percentage is the share of a reviewer’s leading plus follow-on approvals that they led.
+The first approval on a pull request, in the order approvals were submitted, that is not a **Rubber-stamp approval**, including one that comes after only rubber stamps. The same approvals count as for **Time to first approval** (not the author's; bots only with `--include-bots`), only each person's first approval on the PR counts, and dismissed approvals never count. Leading percentage is the number of leading approvals divided by all of the reviewer’s counted approvals, including possible rubber stamps.
 _Avoid_: First approval (the first one may be a rubber stamp)
 
 **Follow-on approval**:
-An approval, not a **Rubber-stamp approval**, given after someone else had already given a **Leading approval** on the same pull request. It is counted per reviewer, as a share of their leading plus follow-on approvals. Which commit an approval was made on isn't fetched, so an approval given after new commits still counts as a follow-on.
+An approval, not a **Rubber-stamp approval**, given after someone else had already given a **Leading approval** on the same pull request. Follow-on percentage is the number of follow-on approvals divided by all of the reviewer’s counted approvals, including possible rubber stamps. Which commit an approval was made on isn't fetched, so an approval given after new commits still counts as a follow-on.
 _Avoid_: Second approval, redundant approval
 
 **Review request**:

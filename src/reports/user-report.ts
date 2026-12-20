@@ -180,7 +180,7 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions, requests?: U
   // ---- reviews ----
   const byState: ReviewStateCounts = { approved: 0, changesRequested: 0, commented: 0, dismissed: 0 };
   const reviewedPRs: ReviewedPR[] = [];
-  let rubberStampApprovals = 0, leadingApprovals = 0, followOnApprovals = 0;
+  const approvals = { rubberStamps: 0, leading: 0, followOn: 0 };
   for (const pr of unique) {
     if (isUser(pr.author)) continue; // a Review is by someone other than the author
     const mine = pr.reviews
@@ -199,9 +199,9 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions, requests?: U
     for (const { approval, kind } of classifyApprovals(pr, includeBots, rubberStamp)) {
       if (!isUser(approval.author) || !inRange(approval.submittedAt!)) continue;
       approvalKind = kind;
-      if (kind === "rubber-stamp") rubberStampApprovals++;
-      else if (kind === "leading") leadingApprovals++;
-      else followOnApprovals++;
+      if (kind === "rubber-stamp") approvals.rubberStamps++;
+      else if (kind === "leading") approvals.leading++;
+      else approvals.followOn++;
     }
 
     const firstAt = mine[0].submittedAt!;
@@ -227,6 +227,7 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions, requests?: U
 
   reviewedPRs.sort((x, y) => byTime(x.firstReviewAt, y.firstReviewAt));
 
+  const { leadingShare, followOnShare } = approvalShares(approvals);
   const current = recapPeriod(unique, isUser, inRange, includeBots);
   let previous = null;
   if (opts.previous) {
@@ -253,10 +254,11 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions, requests?: U
       medianTurnaroundHours: median(timed.map((p) => p.hours)),
       timedPRs: timed.length,
       turnaroundByRepo,
-      rubberStampApprovals,
-      leadingApprovals,
-      followOnApprovals,
-      ...approvalShares(leadingApprovals, followOnApprovals),
+      rubberStampApprovals: approvals.rubberStamps,
+      leadingApprovals: approvals.leading,
+      followOnApprovals: approvals.followOn,
+      leadingShare,
+      followOnShare,
       prs: reviewedPRs,
     },
   };

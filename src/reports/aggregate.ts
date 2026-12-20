@@ -265,13 +265,11 @@ export function approverStats(
   return approvers;
 }
 
-/** Possible rubber stamps as a share of all of a reviewer's approvals. */
-export const rubberStampShare = (s: ApproverStats) => (s.approvals ? s.rubberStamps / s.approvals : null);
-
-/** Both percentages exclude possible rubber stamps. */
-export function approvalShares(leading: number, followOn: number) {
-  const total = leading + followOn;
+/** All three shares use the reviewer's first approval on each PR, including possible rubber stamps. */
+export function approvalShares({ rubberStamps, leading, followOn }: Omit<ApproverStats, "approvals">) {
+  const total = rubberStamps + leading + followOn;
   return {
+    rubberStampShare: total ? rubberStamps / total : null,
     leadingShare: total ? leading / total : null,
     followOnShare: total ? followOn / total : null,
   };

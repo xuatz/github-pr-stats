@@ -161,11 +161,13 @@ describe("submitted reviews", () => {
     expect(r.reviews.rubberStampApprovals).toBe(1);
     expect(r.reviews.leadingApprovals).toBe(0);
     expect(r.reviews.followOnApprovals).toBe(0);
+    expect(r.reviews.leadingShare).toBe(0);
     expect(renderUserHtml(r)).toContain("Possible rubber stamps");
   });
 
-  test("leading and follow-on approvals in the range", () => {
+  test("leading and follow-on percentages include possible rubber stamps in the total", () => {
     const r = build([
+      pr("bob", { additions: 200, reviews: [review("alice", "APPROVED", "2026-11-02T09:30:00Z")] }),
       pr("bob", { reviews: [review("alice", "APPROVED", "2026-11-03T09:00:00Z")] }),
       pr("carol", {
         reviews: [
@@ -176,7 +178,7 @@ describe("submitted reviews", () => {
     ]);
     expect([r.reviews.leadingApprovals, r.reviews.followOnApprovals]).toEqual([1, 1]);
     const html = renderUserHtml(r);
-    expect(html).toContain("1 of 2 (50%)");
+    expect(html).toContain("1 of 3 (33%)");
     expect(html).toContain("(leading)");
     expect(html).toContain("(follow-on)");
   });
