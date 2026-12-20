@@ -277,7 +277,9 @@ describe("personal review recap", () => {
     const r = build([...opened, opened[0]], { includeBots: true });
     expect(r.recap.mvp).toMatchObject({ login: "bob", received: 6 });
     expect(r.recap.fastest).toMatchObject({ login: "carol", medianHours: 0.25, received: 5 });
-    expect(renderUserHtml(r)).toContain("They reviewed 5 of your 6 PRs. You waited a median of 15 min for their first review.");
+    const html = renderUserHtml(r);
+    expect(html).toContain("Reviewed 6 of your 6 PRs (100%). You waited a median of 2.0h for their first review.");
+    expect(html).toContain("Reviewed 5 of your 6 PRs (83%). You waited a median of 15 min for their first review.");
   });
 
   test("Speed demon prioritizes frequent reviewers when their PR counts stand apart", () => {
@@ -316,13 +318,35 @@ describe("personal review recap", () => {
     const mine = review("alice", "APPROVED", "2026-11-03T10:00:00Z");
     const r = build([
       pr("bob", { reviews: [review("ci[bot]", "COMMENTED", "2026-11-02T09:01:00Z", true), mine] }),
+      pr("bob", { createdAt: "2026-11-02T05:00:00Z", reviews: [mine] }),
       pr("bob", { readyForReviewAt: "2026-11-02T10:00:00Z", reviews: [mine] }),
       pr("carol", { repo: "api", reviews: [mine, review("dan", "COMMENTED", "2026-11-02T14:00:00Z")] }),
       pr("carol", { createdAt: "2026-10-20T10:00:00Z", reviews: [review("alice", "COMMENTED", "2026-10-30T12:00:00Z"), mine] }),
       pr("deps[bot]", { repo: "docs", isBot: true, reviews: [mine] }),
       pr("eve", { reviews: [review("alice", "COMMENTED", "2026-12-02T12:00:00Z")] }),
     ], { includeBots: true });
-    expect(r.recap).toMatchObject({ rescues: 1, authors: 2, repos: 2 });
+    expect(r.recap).toMatchObject({ rescues: 2, authors: 2, repos: 2 });
+    const card = renderCardHtml(r);
+    expect(card).toContain("67% of your first reviews came after more than 24 hours, excluding weekends.");
+    expect(card).toContain("The median wait on those PRs was 27.0h.");
+  });
+
+  test("the rescue card skips local weekends for the cutoff, median and three longest waits", () => {
+    const waited = (start: string, end: string) => pr("bob", {
+      createdAt: start, reviews: [review("alice", "APPROVED", end)],
+    });
+    // In Tokyo the weekend runs from Friday 15:00 UTC to Sunday 15:00 UTC.
+    const short = waited("2026-11-05T12:00:00Z", "2026-11-07T12:00:00Z"); // 27h
+    const across = waited("2026-11-05T09:00:00Z", "2026-11-09T00:00:00Z"); // 39h
+    const longest = waited("2026-11-09T00:00:00Z", "2026-11-10T18:00:00Z"); // 42h
+    const saturday = waited("2026-11-07T08:00:00Z", "2026-11-09T23:00:00Z"); // 32h
+    const below = waited("2026-11-06T10:00:00Z", "2026-11-09T05:00:00Z"); // 19h
+    const card = renderCardHtml(build([short, across, longest, saturday, below], { timeZone: "Asia/Tokyo" }));
+    expect(card).toContain("80% of your first reviews");
+    expect(card).toContain("35.5h");
+    expect([...card.matchAll(/href="([^"]+)">web#\d+<\/a> · ([\d.]+h)/g)].map(m => m.slice(1))).toEqual([
+      [longest.url, "42.0h"], [across.url, "39.0h"], [saturday.url, "32.0h"],
+    ]);
   });
 
   test("personal JSON keeps multi-record PRs even when the profile has no highlights", () => {
@@ -340,9 +364,9 @@ describe("personal review recap", () => {
     expect(renderUserHtml(r)).not.toContain("Your review recap");
   });
 
-  test("first on the scene and raised the bar count the person's own review stories", () => {
+  test("first on the scene shows the share of all reviewed PRs and the median wait only where you were first", () => {
     const r = build([
-      pr("bob", { reviews: [review("alice", "COMMENTED", "2026-11-03T10:00:00Z")] }),
+      pr("bob", { reviews: [review("alice", "COMMENTED", "2026-11-02T09:10:00Z")] }),
       pr("bob", { reviews: [review("dan", "COMMENTED", "2026-11-02T10:00:00Z"), review("alice", "APPROVED", "2026-11-03T10:00:00Z")] }),
       // Changes requested before the range, approved in it: raised the bar, but not a first review in range.
       pr("carol", { createdAt: "2026-10-28T09:00:00Z", reviews: [
@@ -351,11 +375,14 @@ describe("personal review recap", () => {
       pr("carol", { reviews: [
         review("alice", "APPROVED", "2026-11-03T10:00:00Z"), review("alice", "CHANGES_REQUESTED", "2026-11-04T10:00:00Z"),
       ] }),
-      pr("dan", { reviews: [review("alice", "CHANGES_REQUESTED", "2026-11-03T10:00:00Z")] }),
+      pr("dan", { readyForReviewAt: "2026-11-03T09:30:00Z", reviews: [
+        { ...review("alice", "CHANGES_REQUESTED", "2026-11-03T10:00:00Z"), createdAt: "2026-11-03T09:40:00Z" },
+      ] }),
     ]);
     expect(r.recap).toMatchObject({ reviewed: 5, firstReviews: 3, raisedTheBar: 1 });
     const html = renderUserHtml(r);
-    expect(html).toContain("You gave the first review on 3 of the 5 PRs you reviewed.");
+    expect(html).toContain("3 PRs (60%)");
+    expect(html).toContain("On those PRs, authors waited a median of 30 min.");
     expect(html).toContain("Raised the bar");
   });
 

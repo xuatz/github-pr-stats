@@ -649,7 +649,7 @@ function someOf(names: string[], show: (name: string) => string) {
 function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
   const {
     mvp, fastest, soulmate, secretAdmirer, newFriends, changes, opened, reviewed, rescues, firstReviews, raisedTheBar,
-    authors, repos, code, rhythm, stories,
+    medianFirstReviewWaitHours, medianRescueWaitHours, longestRescues, authors, repos, code, rhythm, stories,
   } = r.recap;
   const groups: [string, string[]][] = [];
   let cards: string[] = [];
@@ -659,22 +659,24 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
       `<dd>${detail}</dd>${extra}</div>`);
   const name = (p: { login: string; tied: number }) => who(p.login, o) +
     (p.tied ? ` <small class="muted">(tied with ${p.tied} more)</small>` : "");
+  const rankedList = (rows: string[], heading = "") =>
+    `<dd class="runners-up muted">${heading ? `<b>${heading}</b>` : ""}<ul>${rows.join("")}</ul></dd>`;
   const runnersUp = <T extends { login: string; rank: number }>(people: T[], metric: (p: T) => string) => {
     if (!people.length) return "";
     const medals = ["🥇", "🥈", "🥉"];
     const rows = people.map(p => `<li><span role="img" aria-label="Rank ${p.rank}">${medals[p.rank - 1]}</span> ` +
       `${who(p.login, o)} · ${metric(p)}</li>`);
-    return `<dd class="runners-up muted"><ul>${rows.join("")}</ul></dd>`;
+    return rankedList(rows);
   };
 
   group("Your people");
-  if (mvp) card("🏆", "Your MVP", name(mvp), `Reviewed ${mvp.received} of your ${opened} PRs`,
+  const reviewerDetail = ({ received, medianHours }: { received: number; medianHours: number }) =>
+    `Reviewed ${received} of your ${opened} PRs (${pct(received / opened)}). ` +
+    `You waited a median of ${duration(medianHours)} for their first review.`;
+  if (mvp) card("🏆", "Your MVP", name(mvp), reviewerDetail(mvp),
     runnersUp(mvp.runnersUp, p => `${p.received} PRs`));
-  if (fastest) {
-    card("⚡", "Speed demon", name(fastest),
-      `They reviewed ${fastest.received} of your ${opened} PRs. You waited a median of ${duration(fastest.medianHours)} for their first review.`,
-      runnersUp(fastest.runnersUp, p => `${duration(p.medianHours)} median`));
-  }
+  if (fastest) card("⚡", "Speed demon", name(fastest), reviewerDetail(fastest),
+    runnersUp(fastest.runnersUp, p => `${duration(p.medianHours)} median`));
   if (soulmate) card("🤝", "Coding soulmate", name(soulmate),
     `You reviewed ${soulmate.given} of their PRs. They reviewed ${soulmate.received} of yours.`,
     runnersUp(soulmate.runnersUp, p => `${p.given} of theirs, ${p.received} of yours`));
@@ -685,10 +687,14 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
     `${someOf(newFriends, (login) => who(login, o))}: you reviewed each other's PRs this period but not in the one before.`);
 
   group("Your reviews");
-  if (firstReviews >= 3) card("🚨", "First on the scene", plural(firstReviews, "PR"),
-    `You gave the first review on ${firstReviews} of the ${reviewed} PRs you reviewed.`);
-  if (rescues) card("🛟", "To the rescue", plural(rescues, "PR"),
-    "You gave the first review after a wait of more than 24 hours.");
+  if (firstReviews >= 3 && medianFirstReviewWaitHours !== null) card("🚨", "First on the scene",
+    `${plural(firstReviews, "PR")} (${pct(firstReviews / reviewed)})`,
+    `You were first on ${firstReviews} of the ${reviewed} PRs you reviewed. ` +
+    `On those PRs, authors waited a median of ${duration(medianFirstReviewWaitHours)}.`);
+  if (medianRescueWaitHours !== null) card("🛟", "To the rescue", plural(rescues, "PR"),
+    `${pct(rescues / firstReviews)} of your first reviews came after more than 24 hours, excluding weekends. ` +
+    `The median wait on those PRs was ${duration(medianRescueWaitHours)}.`,
+    rankedList(longestRescues.map(p => `<li>${prLink(p)} · ${duration(p.waitHours)}</li>`), "Longest waits"));
   if (raisedTheBar) card("🎯", "Raised the bar", plural(raisedTheBar, "PR"),
     "You requested changes, then approved the update.");
   if (authors > 1 || repos > 1) card("🌍", "Review passport", plural(authors, "author"),
@@ -751,6 +757,7 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
     `The clock starts when your PR is ready for review, or when you opened it if it was never a draft or they reviewed it as a draft. ` +
     `That includes any time before you requested a review. Secret admirer counts PRs approved by someone who was never ` +
     `individually requested on them; a team request counts as asking every member, so PRs with one are left out. ` +
+    `To the rescue skips Saturdays and Sundays in ${esc(rhythm.timeZone)}. Other review times include weekends. ` +
     `${changes ? "New friendships and the comparison use the previous period of the same length. " : ""}Rhythm facts use ${esc(rhythm.timeZone)} and count each PR ` +
     `opened and each review submitted; a streak skips weekends. Line counts are each merged PR's final size, ` +
     `generated files included.</p></details></section>`;

@@ -132,11 +132,7 @@ function recapPeriod(unique: (PR & { author: string })[], isUser: (x: string | n
       .sort((x, y) => byTime(x.submittedAt!, y.submittedAt!));
     const inRangeReviews = mine.filter((r) => inRange(r.submittedAt!));
     if (!inRangeReviews.length || mine[0].isBot) continue;
-    const firstAt = mine[0].submittedAt!;
-    reviewed.push({
-      pr, firstReviewAt: firstAt, mine, inRange: inRangeReviews,
-      turnaroundHours: inRange(firstAt) ? hours(waitStart(pr, firstAt), firstAt) : null,
-    });
+    reviewed.push({ pr, firstReviewAt: mine[0].submittedAt!, mine, inRange: inRangeReviews });
   }
   return { opened, reviewed };
 }

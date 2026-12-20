@@ -9,7 +9,6 @@ export const MIN_RHYTHM_EVENTS = 10;
 export type Reviewed = {
   pr: PR & { author: string };
   firstReviewAt: string;
-  turnaroundHours: number | null;
   /** The person's reviews on this PR, ever, in submission order. */
   mine: Review[];
   /** The ones submitted in the range. */
@@ -68,6 +67,29 @@ function local(ts: string, timeZone: string) {
 
 const addDays = (date: string, n: number) =>
   new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+
+// Bun 1.4.5 provides Temporal, but TypeScript 5.9 doesn't declare it yet.
+interface ZonedDateTime {
+  dayOfWeek: number;
+  epochMilliseconds: number;
+  add(duration: { days: number }): ZonedDateTime;
+  startOfDay(): ZonedDateTime;
+}
+declare const Temporal: { Instant: { from(ts: string): { toZonedDateTimeISO(zone: string): ZonedDateTime } } };
+
+/** Count elapsed time up to each local Saturday, then resume at local Monday midnight. */
+function weekdayHours(start: string, end: string, timeZone: string) {
+  let cursor = Temporal.Instant.from(start).toZonedDateTimeISO(timeZone);
+  const until = Date.parse(end);
+  let elapsed = 0;
+  while (cursor.epochMilliseconds < until) {
+    const weekday = cursor.dayOfWeek <= 5;
+    const next = cursor.add({ days: (weekday ? 6 : 8) - cursor.dayOfWeek }).startOfDay();
+    if (weekday) elapsed += Math.min(next.epochMilliseconds, until) - cursor.epochMilliseconds;
+    cursor = next;
+  }
+  return elapsed / 3600_000;
+}
 
 /** The longest run of consecutive working days with activity. Weekends neither break nor extend it. */
 function longestStreak(dates: Set<string>) {
@@ -251,21 +273,32 @@ export function buildRecap(
   const given = new Map<string, number>();
   const repos = new Set<string>();
   const activity: Activity[] = [];
-  let rescues = 0, firstReviews = 0, raisedTheBar = 0;
-  for (const { pr, firstReviewAt, turnaroundHours, mine, inRange } of reviewed) {
+  const firstReviewWaits: number[] = [];
+  const rescues: (Pick<PR, "repo" | "number" | "url"> & { waitHours: number })[] = [];
+  let raisedTheBar = 0;
+  for (const { pr, firstReviewAt, mine, inRange } of reviewed) {
     const author = pr.author.toLowerCase();
     given.set(author, (given.get(author) ?? 0) + 1);
     repos.add(pr.repo.toLowerCase());
-    const first = turnaroundHours !== null &&
+    const first = inRange[0].submittedAt === firstReviewAt &&
       !pr.reviews.some(r => isReview(pr, r, false) && r.submittedAt! < firstReviewAt);
-    if (first) firstReviews++;
-    if (first && turnaroundHours > 24) rescues++;
+    if (first) {
+      const start = waitStart(pr, firstReviewAt);
+      const wait = hours(start, firstReviewAt);
+      firstReviewWaits.push(wait);
+      if (wait > 24) {
+        const waitHours = weekdayHours(start, firstReviewAt, timeZone);
+        if (waitHours > 24) rescues.push({ repo: pr.repo, number: pr.number, url: pr.url, waitHours });
+      }
+    }
     // Changes requested, then approved after the update: the approval is what lands in the range.
     if (inRange.some(a => a.state === "APPROVED" &&
       mine.some(c => c.state === "CHANGES_REQUESTED" && c.submittedAt! < a.submittedAt!))) raisedTheBar++;
     for (const r of inRange) activity.push({ at: r.submittedAt!, pr: pr.id });
   }
 
+  const firstReviews = firstReviewWaits.length;
+  rescues.sort((a, b) => b.waitHours - a.waitHours || a.repo.localeCompare(b.repo) || a.number - b.number);
   const received = new Map<string, { login: string; times: number[] }>();
   const records = opened.filter(pr => !pr.isBot).map(pr => {
     activity.push({ at: pr.createdAt, pr: pr.id });
@@ -338,7 +371,10 @@ export function buildRecap(
     soulmate: winner(partners.filter(p => p.given >= 2 && p.received >= 2), p => Math.min(p.given, p.received)),
     secretAdmirer: winner(secretAdmirers(opened.filter(pr => !pr.isBot)).filter(p => p.approved >= 2), p => p.approved),
     ...compare({ opened, reviewed }, previous),
-    rescues, firstReviews, raisedTheBar, authors: given.size, repos: repos.size,
+    firstReviews, medianFirstReviewWaitHours: median(firstReviewWaits),
+    rescues: rescues.length, medianRescueWaitHours: median(rescues.map(p => p.waitHours)),
+    longestRescues: rescues.slice(0, 3),
+    raisedTheBar, authors: given.size, repos: repos.size,
     code, rhythm, stories: [...stories.values()],
   };
 }
