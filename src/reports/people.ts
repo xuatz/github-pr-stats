@@ -5,6 +5,7 @@
 
 import { countedPRs, isReview, type PR } from "./aggregate.ts";
 import { dayWindow } from "../github/search-range.ts";
+import { reviewRequests } from "./requests.ts";
 import { buildUserReport, type UserReport, type UserReportOptions } from "./user-report.ts";
 
 /**
@@ -81,6 +82,8 @@ export const byActivity = (x: PersonSummary, y: PersonSummary) =>
   y.activity - x.activity || x.login.toLowerCase().localeCompare(y.login.toLowerCase());
 
 export type People = {
+  /** Includes people who were asked but never authored or reviewed a PR. */
+  requests: UserReport["requests"];
   /** Summary rows, most active first. */
   summary: PersonSummary[];
   /** Each person's personal report, keyed by login, in the same order as `summary`. */
@@ -90,25 +93,29 @@ export type People = {
 /**
  * A personal report for every involved person. Pass every PR the run
  * fetched: those created in the range and the older ones updated in it.
- * Each person's report is built from only the PRs they authored or reviewed,
- * which gives the same result as passing all of them, without 250 passes
- * over 5k PRs.
+ * Compute requests across the whole scope once. A PR with missing history
+ * could have asked anyone. Only authored and reviewed PRs are needed for
+ * the rest of each person's report.
  */
 export function buildPeople(prs: PR[], opts: Omit<UserReportOptions, "login">,
   includePerson: (login: string) => boolean = () => true): People {
   const unique = [...new Map(prs.map((p) => [p.id, p])).values()];
+  const requests = reviewRequests(prsCreatedInRange(unique, opts.since, opts.until), opts.includeBots);
+  const byReviewer = new Map(requests.rows.map((row) => [row.login.toLowerCase(), row]));
   const logins = involvedUsers(unique, opts).filter(includePerson);
   const byLogin = new Map<string, PR[]>(logins.map((l) => [l.toLowerCase(), []]));
   for (const pr of unique) {
     const people = new Set<string>();
     if (pr.author) people.add(pr.author.toLowerCase());
     for (const r of pr.reviews) if (r.author) people.add(r.author.toLowerCase());
-    for (const e of pr.requests?.events ?? []) people.add(e.login.toLowerCase());
-    for (const r of pr.requests?.outstanding ?? []) people.add(r.login.toLowerCase());
     for (const p of people) byLogin.get(p)?.push(pr);
   }
-  const reports = logins.map((login) => buildUserReport(byLogin.get(login.toLowerCase())!, { ...opts, login }));
+  const reports = logins.map((login) => {
+    const key = login.toLowerCase();
+    const row = byReviewer.get(key);
+    return buildUserReport(byLogin.get(key)!, { ...opts, login }, { ...requests, rows: row ? [row] : [] });
+  });
   const summary = reports.map(personSummary).sort(byActivity);
   const byKey = new Map(reports.map((r) => [r.login, r]));
-  return { summary, users: Object.fromEntries(summary.map((s) => [s.login, byKey.get(s.login)!])) };
+  return { requests, summary, users: Object.fromEntries(summary.map((s) => [s.login, byKey.get(s.login)!])) };
 }
