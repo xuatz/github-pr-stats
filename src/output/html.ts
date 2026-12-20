@@ -692,8 +692,8 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
     `You were first on ${firstReviews} of the ${reviewed} PRs you reviewed. ` +
     `On those PRs, authors waited a median of ${duration(medianFirstReviewWaitHours)}.`);
   if (medianRescueWaitHours !== null) card("🛟", "To the rescue", plural(rescues, "PR"),
-    `${pct(rescues / firstReviews)} of your first reviews came after more than 24 hours, excluding weekends. ` +
-    `The median wait on those PRs was ${duration(medianRescueWaitHours)}.`,
+    `You stepped in when ${rescues === 1 ? "this PR" : "these PRs"} had been waiting more than 24 hours for a first human review, excluding weekends. ` +
+    `The median wait was ${duration(medianRescueWaitHours)}.`,
     rankedList(longestRescues.map(p => `<li>${prLink(p)} · ${duration(p.waitHours)}</li>`), "Longest waits"));
   if (raisedTheBar) card("🎯", "Raised the bar", plural(raisedTheBar, "PR"),
     "You requested changes, then approved the update.");
