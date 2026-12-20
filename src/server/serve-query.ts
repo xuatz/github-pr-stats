@@ -3,6 +3,7 @@
 // the PR store for the filters in its URL; this module reads them from the
 // URL and writes them back into links, so every link keeps the current filters.
 
+import { isDate } from "../github/search-range.ts";
 import type { SyncTarget } from "../store/store.ts";
 
 /** One page request's filters. */
@@ -22,12 +23,6 @@ export type ServeQuery = {
 const DAY_MS = 86400_000;
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
-
-/** A real calendar date as YYYY-MM-DD. */
-const isDate = (s: string) => {
-  const t = Date.parse(s + "T00:00:00Z");
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(t) && day(new Date(t)) === s;
-};
 
 const TARGET = /^(org|user):[^\s:/]+$|^repo:[^\s:/]+\/[^\s:/]+$/;
 
