@@ -426,7 +426,7 @@ describe("personal HTML report", () => {
     const [summary, lists] = html.split('<section id="pr-details">');
     expect(summary).toContain("<dt>PRs reviewed</dt><dd>1</dd>");
     expect(summary).toContain("<dt>PRs opened</dt><dd>1</dd>");
-    expect(summary).not.toContain("Review turnaround by repository");
+    expect(summary).not.toContain("starts reviewing, by repository");
     const [created, reviewed] = lists.split("</details>");
     expect(created).toContain("<details><summary>PRs created (1)</summary>");
     expect(created).toContain("Add pagination");
@@ -435,7 +435,20 @@ describe("personal HTML report", () => {
     expect(reviewed).toContain("first review before range");
   });
 
-  test("offers all repositories only when the fastest ten leave some out", () => {
+  test("shows well-sampled repositories by default, and the rest behind Show all", () => {
+    // One fast PR in each of three repos, and five slower PRs in "subgraph".
+    const quick = ["tvm-web", "cosmo", "galileo"].map((repo) =>
+      pr("bob", { repo, reviews: [review("alice", "APPROVED", "2026-11-02T09:30:00Z")] }));
+    const sampled = Array.from({ length: 5 }, () =>
+      pr("bob", { repo: "subgraph", reviews: [review("alice", "APPROVED", "2026-11-02T15:00:00Z")] }));
+    const html = renderUserHtml(build([...quick, ...sampled]));
+    const rows = html.split('<tbody>').find((b) => b.includes("subgraph"))!.split("</tbody>")[0].split("</tr>");
+    expect(rows[0]).toMatch(/^<tr><th scope="row">.*subgraph/);
+    expect(rows.slice(1, 4).every((row) => row.startsWith('<tr class="more">'))).toBe(true);
+    expect(html).toContain("Show all 4 repositories");
+  });
+
+  test("without a well-sampled repository, shows the ten fastest", () => {
     const prs = Array.from({ length: 11 }, (_, i) => pr("bob", {
       repo: `service-${i}`,
       reviews: [review("alice", "APPROVED", `2026-11-02T${10 + i}:00:00Z`)],
@@ -443,6 +456,6 @@ describe("personal HTML report", () => {
     expect(renderUserHtml(build(prs.slice(0, 10)))).not.toContain("Show all 10 repositories");
     const html = renderUserHtml(build(prs));
     expect(html).toContain("Show all 11 repositories");
-    expect(html).toContain('<th scope="row">service-10</th>');
+    expect(html).toContain('<tr class="more"><th scope="row">service-10</th>');
   });
 });
