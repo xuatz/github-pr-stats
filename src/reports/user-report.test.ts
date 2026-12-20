@@ -410,3 +410,39 @@ test("personal turnaround shows timed PR counts and fastest repositories first",
     { repo: "web", timedPRs: 2, medianTurnaroundHours: 6 },
   ]);
 });
+
+describe("personal HTML report", () => {
+  test("keeps both summaries above the collapsed PR lists, even for reviews without a turnaround", () => {
+    const html = renderUserHtml(build([
+      pr("alice", { title: "Add pagination" }),
+      pr("bob", {
+        title: "Fix search", createdAt: "2026-10-20T09:00:00Z",
+        reviews: [
+          review("alice", "COMMENTED", "2026-10-21T09:00:00Z"),
+          review("alice", "APPROVED", "2026-11-02T09:00:00Z"),
+        ],
+      }),
+    ]));
+    const [summary, lists] = html.split('<section id="pr-details">');
+    expect(summary).toContain("<dt>PRs reviewed</dt><dd>1</dd>");
+    expect(summary).toContain("<dt>PRs opened</dt><dd>1</dd>");
+    expect(summary).not.toContain("Review turnaround by repository");
+    const [created, reviewed] = lists.split("</details>");
+    expect(created).toContain("<details><summary>PRs created (1)</summary>");
+    expect(created).toContain("Add pagination");
+    expect(reviewed).toContain("<details><summary>Reviews by PR (1)</summary>");
+    expect(reviewed).toContain("Fix search");
+    expect(reviewed).toContain("first review before range");
+  });
+
+  test("offers all repositories only when the fastest ten leave some out", () => {
+    const prs = Array.from({ length: 11 }, (_, i) => pr("bob", {
+      repo: `service-${i}`,
+      reviews: [review("alice", "APPROVED", `2026-11-02T${10 + i}:00:00Z`)],
+    }));
+    expect(renderUserHtml(build(prs.slice(0, 10)))).not.toContain("Show all 10 repositories");
+    const html = renderUserHtml(build(prs));
+    expect(html).toContain("Show all 11 repositories");
+    expect(html).toContain('<th scope="row">service-10</th>');
+  });
+});

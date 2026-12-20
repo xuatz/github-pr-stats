@@ -63,6 +63,8 @@ Measured scale (a real run, December 2026): one org with 5,594 PRs created over 
 
 The header shows the login, the date range and the repository scope. The two main sections use different dates to decide what to include. HTML and JSON also show [review requests](#review-requests).
 
+In HTML, **Review turnaround by repository** shows the 10 fastest median turnarounds by default. Select **Show all** to see the remaining repositories. At the bottom of the page, **PR details** lets you expand **PRs created** and **Reviews by PR** independently. Both lists start collapsed.
+
 - **PRs created in range**: PRs the person authored whose **creation date** is between `--since` and `--until`, the same rule as the team report. Summary: PRs opened, merged so far (a merge after `--until` still counts) and median time to first review. Each row has repo#number (linked), title, final PR size, time to first review (blank if not reviewed) and state (merged, open or closed). A PR can carry the per-PR possible rubber-stamp flag, because that flag is about the PR.
 - **Reviews submitted in range**: the person's reviews whose **`submittedAt`** is between `--since` and `--until`, on anyone else's PR, including PRs created before the range. Reviews on their own PRs are not reviews (see `GLOSSARY.md`). Summary: distinct PRs reviewed, review counts by state (approved, changes requested, commented, plus dismissed if any; every review counts, not distinct PRs), median review turnaround, and leading and follow-on approvals (see [Rubber-stamp approvers](#rubber-stamp-approvers)). Each row has repo#number (linked), title, PR author, the person's review states on it, turnaround and what started the clock.
 
