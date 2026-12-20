@@ -6,7 +6,7 @@
 // and a small table-sorting script.
 
 import { approvalShares, median, rubberStampShare, SIZE_BUCKETS, sortedApprovers } from "../reports/aggregate.ts";
-import { MIN_SPEED_PRS } from "../reports/recap.ts";
+import { type Change, MIN_SPEED_PRS } from "../reports/recap.ts";
 import type { Seasonality } from "../reports/seasonality.ts";
 import type { People } from "../reports/people.ts";
 import type { Report } from "../reports/report.ts";
@@ -636,16 +636,27 @@ const personaLine = (r: UserReport) => {
   return p ? `<p class="persona"><span aria-hidden="true">${p.emoji}</span> <strong>${esc(p.title)}</strong> · ${esc(p.reason)}</p>` : "";
 };
 
+/** Up to five names, then how many more. */
+function someOf(names: string[], show: (name: string) => string) {
+  const shown = names.slice(0, 5).map(show);
+  const rest = names.length - shown.length;
+  return rest ? `${shown.join(", ")} and ${rest} more` : shown.length > 1
+    ? `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`
+    : shown.join("");
+}
+
 function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
-  const { mvp, fastest, soulmate, opened, reviewed, rescues, firstReviews, raisedTheBar, authors, repos, code, rhythm, stories } =
-    r.recap;
+  const {
+    mvp, fastest, soulmate, secretAdmirer, newFriends, changes, opened, reviewed, rescues, firstReviews, raisedTheBar,
+    authors, repos, code, rhythm, stories,
+  } = r.recap;
   const groups: [string, string[]][] = [];
   let cards: string[] = [];
   const group = (title: string) => groups.push([title, cards = []]);
   const card = (icon: string, label: string, value: string, detail: string) =>
     cards.push(`<div><dt><span aria-hidden="true">${icon}</span> ${label}</dt><dd><strong>${value}</strong></dd>` +
       `<dd>${detail}</dd></div>`);
-  const name = (p: NonNullable<typeof mvp>) => who(p.login, o) +
+  const name = (p: { login: string; tied: number }) => who(p.login, o) +
     (p.tied ? ` <small class="muted">(tied with ${p.tied} more)</small>` : "");
 
   group("Your people");
@@ -656,6 +667,10 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
   }
   if (soulmate) card("🤝", "Coding soulmate", name(soulmate),
     `You reviewed ${soulmate.given} of their PRs. They reviewed ${soulmate.received} of yours.`);
+  if (secretAdmirer) card("💌", "Secret admirer", name(secretAdmirer),
+    `Approved ${secretAdmirer.approved} of your PRs without being asked to review them`);
+  if (newFriends?.length) card("🌱", "New friendships", plural(newFriends.length, "new collaborator"),
+    `${someOf(newFriends, (login) => who(login, o))}: you reviewed each other's PRs this period but not in the one before.`);
 
   group("Your reviews");
   if (firstReviews >= 3) card("🚨", "First on the scene", plural(firstReviews, "PR"),
@@ -679,6 +694,24 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
     `${pct(t.share)} of your activity came in this hour.`);
   if (rhythm.streak) card("🔥", "Longest streak", plural(rhythm.streak.days, "working day"),
     `In a row with a PR opened or reviewed, ${esc(dayName(rhythm.streak.from))} to ${esc(dayName(rhythm.streak.to))}.`);
+
+  if (changes) {
+    group(`Since the previous period <small class="muted">${esc(changes.since)} to ${esc(changes.until)}</small>`);
+    // Cards keep the positive framing: they show only what improved. The page shows every change.
+    const compared = (icon: string, label: string, c: Change, show: (n: number) => string, better: "up" | "down") => {
+      if (c.now === null || c.before === null || (!c.now && !c.before)) return;
+      const way = c.now > c.before ? "up" : c.now < c.before ? "down" : null;
+      if (standalone && way !== better) return;
+      card(icon, label, show(c.now), way ? `${way === "up" ? "Up" : "Down"} from ${show(c.before)}.` : "The same as before.");
+    };
+    compared("⏱️", "Time to first review", changes.medianHoursToFirstReview, fmtH, "down");
+    compared("📏", "Median PR size", changes.medianLines, (n) => plural(Math.round(n), "line"), "down");
+    compared("👥", "Authors you reviewed", changes.authorsReviewed, String, "up");
+    compared("📦", "Repositories you reviewed", changes.reposReviewed, String, "up");
+    compared("🤗", "Collaborators", changes.collaborators, String, "up");
+    if (changes.newRepos.length) card("🗺️", "New repositories", `${changes.newRepos.length} ${changes.newRepos.length === 1 ? "repository" : "repositories"}`,
+      `${someOf(changes.newRepos, (repo) => repoLink(repo, o))}: you opened or reviewed PRs there this period but not in the one before.`);
+  }
 
   group("Your code");
   if (code.merged >= 3) {
@@ -710,7 +743,9 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
     `We count PRs you opened in this period and reviews you submitted in this period, including on older PRs. ` +
     `Each partnership counts distinct PRs. Coding soulmate uses the smaller of the two counts. ` +
     `Speed demon compares reviewers with at least ${MIN_SPEED_PRS} PRs, timed from ready for review or creation, ` +
-    `including any time before a review was requested. Rhythm facts use ${esc(rhythm.timeZone)} and count each PR ` +
+    `including any time before a review was requested. Secret admirer counts PRs approved by someone who was never ` +
+    `individually requested on them; a team request counts as asking every member, so PRs with one are left out. ` +
+    `${changes ? "New friendships and the comparison use the previous period of the same length. " : ""}Rhythm facts use ${esc(rhythm.timeZone)} and count each PR ` +
     `opened and each review submitted; a streak skips weekends. Line counts are each merged PR's final size, ` +
     `generated files included.</p></details></section>`;
 }

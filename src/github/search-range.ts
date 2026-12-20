@@ -18,6 +18,15 @@ export const dayWindow = (since: string, until: string): SearchWindow => ({
   to: `${until}T23:59:59Z`,
 });
 
+const shiftDay = (date: string, days: number) =>
+  new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400_000).toISOString().slice(0, 10);
+
+/** The same number of whole UTC days, ending the day before `since`. */
+export function previousPeriod(since: string, until: string): { since: string; until: string } {
+  const days = (Date.parse(`${until}T00:00:00Z`) - Date.parse(`${since}T00:00:00Z`)) / 86400_000 + 1;
+  return { since: shiftDay(since, -days), until: shiftDay(since, -1) };
+}
+
 /** The `created:` qualifier for a window. */
 export const createdQualifier = (w: SearchWindow) => `created:${w.from}..${w.to}`;
 

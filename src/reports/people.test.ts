@@ -232,13 +232,20 @@ describe("JSON users", () => {
       pr("alice", { reviews: [review("bob", "APPROVED", "2026-11-02T10:00:00Z")] }),
       pr("bob", { createdAt: "2026-10-01T00:00:00Z", reviews: [review("alice", "COMMENTED", "2026-11-04T00:00:00Z")] }),
     ];
-    const json = JSON.parse(JSON.stringify({ users: buildPeople(prs, opts).users }));
+    // The period before, for the recap's comparison: each person gets their own share of it.
+    const previous = [
+      pr("alice", { createdAt: "2026-10-10T00:00:00Z", reviews: [review("carol", "APPROVED", "2026-10-10T02:00:00Z")] }),
+      pr("dan", { createdAt: "2026-10-10T00:00:00Z", reviews: [review("bob", "APPROVED", "2026-10-10T02:00:00Z")] }),
+    ];
+    const json = JSON.parse(JSON.stringify({ users: buildPeople(prs, { ...opts, previous }).users }));
     expect(Object.keys(json.users).sort()).toEqual(["alice", "bob"]);
     for (const login of ["alice", "bob"]) {
-      expect(json.users[login]).toEqual(JSON.parse(JSON.stringify(buildUserReport(prs, { ...opts, login }))));
+      expect(json.users[login]).toEqual(JSON.parse(JSON.stringify(buildUserReport(prs, { ...opts, login, previous }))));
       expect(Object.keys(json.users[login])).toEqual(expect.arrayContaining(["login", "authored", "reviews"]));
     }
     expect(json.users.alice.reviews.prsReviewed).toBe(1); // on bob's older PR
+    expect(json.users.alice.recap.changes.collaborators).toEqual({ now: 1, before: 1 });
+    expect(json.users.bob.recap.newFriends).toEqual(["alice"]);
   });
 });
 

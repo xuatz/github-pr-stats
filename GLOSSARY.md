@@ -60,3 +60,7 @@ A request for one person to review a PR. It remains active until that person sub
 
 **Request response time**:
 Elapsed hours from an individual **Review request** to the requested person's next submitted **Review** while the request was active. Only answered requests contribute to the median.
+
+**Previous period**:
+The whole UTC days of the same length that end the day before a **Report**'s range starts. Personal recaps compare against it only when every **Sync target**'s coverage in the **PR store** includes all of it, never from partial data.
+_Avoid_: Last period, prior range

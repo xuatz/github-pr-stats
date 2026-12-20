@@ -384,9 +384,74 @@ describe("personal review recap", () => {
     expect(card).toContain("Times in Asia/Tokyo.");
   });
 
+  test("secret admirer counts PRs approved by someone never asked, leaving out PRs with a team request", () => {
+    const request = (login: string, removed = false) => ({ login, isBot: false, at: "2026-11-02T09:01:00Z", removed });
+    const approved = (...logins: string[]) => logins.map((l) => review(l, "APPROVED", "2026-11-02T12:00:00Z"));
+    const r = build([
+      pr("alice", { requests: { events: [request("bob")], outstanding: [] }, reviews: approved("bob", "carol", "dan") }),
+      pr("alice", { requests: { events: [request("bob")], outstanding: [] }, reviews: approved("bob", "carol", "carol") }),
+      // A request later removed still asked them.
+      pr("alice", { requests: { events: [request("dan"), request("dan", true)], outstanding: [] }, reviews: approved("dan") }),
+      // Any member of a requested team may have been asked, and a PR without request history can't tell.
+      pr("alice", { requests: { events: [], outstanding: [], teamRequested: true }, reviews: approved("dan", "eve") }),
+      pr("alice", { reviews: approved("dan", "eve") }),
+    ]);
+    expect(r.recap.secretAdmirer).toEqual({ login: "carol", approved: 2, tied: 0 });
+    expect(renderUserHtml(r)).toContain("Approved 2 of your PRs without being asked to review them");
+  });
+
   test("a single routine review doesn't get an award", () => {
     const r = build([pr("alice", { reviews: [review("bob", "APPROVED", "2026-11-02T10:00:00Z")] })]);
     expect(renderUserHtml(r)).not.toContain("Your review recap");
+  });
+});
+
+describe("comparison with the previous period", () => {
+  // 2026-11-01..2026-11-30 is 30 days, so the previous period is 2026-10-02..2026-10-31.
+  const before = [
+    pr("alice", { createdAt: "2026-10-10T09:00:00Z", additions: 90, deletions: 10,
+      reviews: [review("bob", "APPROVED", "2026-10-10T13:00:00Z")] }),
+    pr("carol", { createdAt: "2026-10-12T09:00:00Z", reviews: [review("alice", "APPROVED", "2026-10-12T10:00:00Z")] }),
+    // The day before the previous period: frank isn't a friend from then.
+    pr("frank", { createdAt: "2026-10-01T09:00:00Z", reviews: [review("alice", "APPROVED", "2026-10-01T10:00:00Z")] }),
+  ];
+  const now = [
+    pr("alice", { additions: 30, deletions: 10, reviews: [
+      review("bob", "APPROVED", "2026-11-02T10:00:00Z"), review("dan", "COMMENTED", "2026-11-02T11:00:00Z"),
+    ] }),
+    pr("eve", { repo: "api", reviews: [review("alice", "APPROVED", "2026-11-03T10:00:00Z")] }),
+    pr("frank", { reviews: [review("alice", "APPROVED", "2026-11-03T10:00:00Z")] }),
+  ];
+
+  test("names new collaborators and repos, and how the person's numbers moved", () => {
+    const { recap } = build(now, { previous: [...before, ...now] });
+    expect(recap.newFriends).toEqual(["dan", "eve", "frank"]);
+    expect(recap.changes).toEqual({
+      since: "2026-10-02", until: "2026-10-31",
+      medianLines: { now: 40, before: 100 },
+      medianHoursToFirstReview: { now: 1, before: 4 },
+      authorsReviewed: { now: 2, before: 1 },
+      reposReviewed: { now: 2, before: 1 },
+      collaborators: { now: 4, before: 2 },
+      newRepos: ["api"],
+    });
+    expect(renderUserHtml(build(now, { previous: [...before, ...now] }))).toContain("Down from 100 lines.");
+  });
+
+  test("is left out when the store doesn't cover the previous period", () => {
+    const { recap } = build(now, { previous: null });
+    expect(recap).toMatchObject({ newFriends: null, changes: null });
+    expect(renderUserHtml(build(now))).not.toContain("Since the previous period");
+  });
+
+  test("the card shows only what improved; the page shows every change", () => {
+    // Slower first reviews than before: true on the page, left off the shareable card.
+    const slower = [pr("alice", { createdAt: "2026-10-10T09:00:00Z", reviews: [review("bob", "APPROVED", "2026-10-10T09:30:00Z")] })];
+    const r = build(now, { previous: [...slower, ...now] });
+    expect(renderUserHtml(r)).toContain("Time to first review");
+    const card = renderCardHtml(r);
+    expect(card).not.toContain("Time to first review");
+    expect(card).toContain("New repositories");
   });
 });
 

@@ -14,7 +14,7 @@ import { buildReport } from "../reports/report.ts";
 import { localFilter, type Owner, resolveRepoRefs, scopeLabel, showsOwner } from "../scope/scope.ts";
 import { dayWindow } from "../github/search-range.ts";
 import { parseQuery, queryHref, type ServeQuery } from "./serve-query.ts";
-import { defaultStorePath, oldestSync, openStore, parseTarget, type PRStore, type SyncTarget, type TargetCoverage } from "../store/store.ts";
+import { defaultStorePath, oldestSync, openStore, parseTarget, readPreviousPeriod, type PRStore, type SyncTarget, type TargetCoverage } from "../store/store.ts";
 import { offlineWarnings } from "../store/sync.ts";
 import { buildUserReport, describeScope } from "../reports/user-report.ts";
 
@@ -65,6 +65,8 @@ type Loaded = {
   targets: SyncTarget[];
   /** Filtered stored PRs: created in the range, or older and updated in it. */
   prs: PR[];
+  /** The same for the period before, on person pages, when the store covers it. */
+  previous: PR[] | null;
   scope: string;
   /** The scope with any repo filter, for personal reports' headers. */
   describedScope: string;
@@ -92,8 +94,10 @@ function fromStore(o: HandlerOptions, q: ServeQuery, login: string | null, expli
   const prs = o.store.read(targets, dayWindow(q.since, q.until)).filter(filter.keep).map((n) => toPR(n, showOwner));
   const label = (r: { owner: string; name: string }) => (showOwner ? `${r.owner}/${r.name}` : r.name);
   const scope = scopeLabel(owners);
+  const previous = login === null ? null
+    : readPreviousPeriod(o.store, targets, q.since, q.until)?.filter(filter.keep).map((n) => toPR(n, showOwner)) ?? null;
   return {
-    stored, targets, prs, scope,
+    stored, targets, prs, previous, scope,
     explicitSince,
     activity: seasonality(o.store, targets, {
       ...q, keep: filter.keep, login: login ?? undefined,
@@ -163,7 +167,7 @@ function overview(o: HandlerOptions, q: ServeQuery, d: Loaded, now: Date): strin
 
 /** One person's report, as `--user`: `/person/<login>`. */
 function person(o: HandlerOptions, q: ServeQuery, d: Loaded, now: Date, login: string): string {
-  const report = buildUserReport(d.prs, { ...personOptions(o, q, d, now), login });
+  const report = buildUserReport(d.prs, { ...personOptions(o, q, d, now), login, previous: d.previous });
   const path = `/person/${encodeURIComponent(login)}`;
   return renderUserHtml(report, { dataAsOf: d.dataAsOf, seasonality: d.activity, served: served(path, q, d) });
 }

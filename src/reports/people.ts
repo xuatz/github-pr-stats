@@ -103,17 +103,24 @@ export function buildPeople(prs: PR[], opts: Omit<UserReportOptions, "login">,
   const requests = reviewRequests(prsCreatedInRange(unique, opts.since, opts.until), opts.includeBots);
   const byReviewer = new Map(requests.rows.map((row) => [row.login.toLowerCase(), row]));
   const logins = involvedUsers(unique, opts).filter(includePerson);
-  const byLogin = new Map<string, PR[]>(logins.map((l) => [l.toLowerCase(), []]));
-  for (const pr of unique) {
-    const people = new Set<string>();
-    if (pr.author) people.add(pr.author.toLowerCase());
-    for (const r of pr.reviews) if (r.author) people.add(r.author.toLowerCase());
-    for (const p of people) byLogin.get(p)?.push(pr);
-  }
+  // Each person needs only the PRs they authored or reviewed, in either period.
+  const byPerson = (list: PR[]) => {
+    const byLogin = new Map<string, PR[]>(logins.map((l) => [l.toLowerCase(), []]));
+    for (const pr of list) {
+      const people = new Set<string>();
+      if (pr.author) people.add(pr.author.toLowerCase());
+      for (const r of pr.reviews) if (r.author) people.add(r.author.toLowerCase());
+      for (const p of people) byLogin.get(p)?.push(pr);
+    }
+    return byLogin;
+  };
+  const current = byPerson(unique);
+  const previous = opts.previous ? byPerson(opts.previous) : null;
   const reports = logins.map((login) => {
     const key = login.toLowerCase();
     const row = byReviewer.get(key);
-    return buildUserReport(byLogin.get(key)!, { ...opts, login }, { ...requests, rows: row ? [row] : [] });
+    return buildUserReport(current.get(key)!, { ...opts, login, previous: previous?.get(key) ?? null },
+      { ...requests, rows: row ? [row] : [] });
   });
   const summary = reports.map(personSummary).sort(byActivity);
   const byKey = new Map(reports.map((r) => [r.login, r]));

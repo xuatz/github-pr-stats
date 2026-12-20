@@ -8,6 +8,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RawPullRequest } from "../github/pr-node.ts";
+import { dayWindow, previousPeriod } from "../github/search-range.ts";
 
 /** `$XDG_DATA_HOME/github-pr-stats/store.sqlite`, else `~/.local/share/...`, on every OS. */
 export function defaultStorePath(
@@ -56,6 +57,18 @@ export const isCovered = (c: TargetCoverage | null, since: string) =>
 export function oldestSync(coverage: (TargetCoverage | null)[]): string | null {
   const known = coverage.filter((c): c is TargetCoverage => !!c);
   return known.length === coverage.length && known.length ? known.map((c) => c.syncedAt).sort()[0] : null;
+}
+
+/**
+ * The stored nodes for the period of the same length just before `since`..`until`,
+ * read like a report's window, or null unless every target's coverage includes
+ * that whole period. Comparisons are left out rather than made from partial data.
+ */
+export function readPreviousPeriod(store: PRStore, targets: SyncTarget[], since: string, until: string) {
+  const prev = previousPeriod(since, until);
+  const window = dayWindow(prev.since, prev.until);
+  if (!targets.length || !targets.every((t) => isCovered(store.coverage(t), window.from))) return null;
+  return store.read(targets, window);
 }
 
 /** A report's window: PRs created in it, or created before it and updated in it. */

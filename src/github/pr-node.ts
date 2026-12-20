@@ -113,7 +113,9 @@ function requestHistory({ reviewRequests, requestEvents }: RawPullRequest): PR["
   // Team requests and deleted accounts cannot be attributed to individuals.
   const individual = ({ requestedReviewer: r }: RequestNode) =>
     r?.login ? [{ login: r.login, isBot: isBotActor({ login: r.login, __typename: r.__typename }) }] : [];
+  const team = ({ requestedReviewer: r }: RequestNode) => r?.__typename === "Team";
   return {
+    teamRequested: reviewRequests.nodes.some(team) || requestEvents.nodes.some(team),
     outstanding: reviewRequests.nodes.flatMap(individual),
     events: requestEvents.nodes.flatMap((e) => individual(e).map((person) => ({
       ...person, at: e.createdAt, removed: e.__typename === "ReviewRequestRemovedEvent",

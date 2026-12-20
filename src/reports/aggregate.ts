@@ -24,6 +24,8 @@ export type PR = {
   requests?: {
     events: { login: string; isBot: boolean; at: string; removed: boolean }[];
     outstanding: { login: string; isBot: boolean }[];
+    /** A team was asked at some point. Its members aren't fetched, so any of them may have been asked. */
+    teamRequested?: boolean;
   };
   reviewsTruncated: boolean;
   reviews: Review[];

@@ -34,6 +34,21 @@ describe("toPR", () => {
     expect(pr.mergedBy).toBeNull();
     expect(pr.readyForReviewAt).toBe("2026-10-01T11:00:00Z");
   });
+
+  test("notes a team request, whose members can't be told apart, and keeps people's requests", () => {
+    const team: { __typename: string; login?: string } = { __typename: "Team" };
+    const bob = { __typename: "User", login: "bob" };
+    const node = (requestEvents: { __typename: "ReviewRequestedEvent"; createdAt: string; requestedReviewer: typeof bob | typeof team }[]) =>
+      toPR(rawPR({
+        reviewRequests: { totalCount: 1, nodes: [{ requestedReviewer: bob }] },
+        requestEvents: { pageInfo: { hasNextPage: false }, nodes: requestEvents },
+      }), false).requests;
+    const at = "2026-10-01T10:05:00Z";
+    expect(node([{ __typename: "ReviewRequestedEvent", createdAt: at, requestedReviewer: team }])).toEqual({
+      teamRequested: true, outstanding: [{ login: "bob", isBot: false }], events: [],
+    });
+    expect(node([{ __typename: "ReviewRequestedEvent", createdAt: at, requestedReviewer: bob }])?.teamRequested).toBe(false);
+  });
 });
 
 describe("SEARCH_QUERY_VERSION", () => {

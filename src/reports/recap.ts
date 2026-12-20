@@ -1,12 +1,12 @@
-// Highlights for a personal report (#39). Both lists have already been
+// Highlights for a personal report (#39, #42). Both lists have already been
 // deduplicated and filtered by their respective dates in buildUserReport.
-import { finalPRSize, hours, isReview, median, type PR, type Review, waitStart } from "./aggregate.ts";
+import { finalPRSize, hours, hoursToFirstReview, isReview, median, type PR, type Review, waitStart } from "./aggregate.ts";
 
 export const MIN_SPEED_PRS = 5;
 /** Calendar facts need this many activity events before they say anything. */
 export const MIN_RHYTHM_EVENTS = 10;
 
-type Reviewed = {
+export type Reviewed = {
   pr: PR & { author: string };
   firstReviewAt: string;
   turnaroundHours: number | null;
@@ -27,8 +27,11 @@ type Story = Pick<PR, "repo" | "number" | "url" | "title"> & {
 
 type Partner = { login: string; received: number; given: number; medianHours: number };
 
+/** One period's recap inputs: PRs the person opened in it, and PRs they reviewed in it. */
+export type Period = { opened: PR[]; reviewed: Reviewed[] };
+
 // Name one winner and say when it's a tie. Never depend on store order.
-function winner(people: Partner[], score: (p: Partner) => number) {
+function winner<T extends { login: string }>(people: T[], score: (p: T) => number) {
   const [first, ...rest] = people.sort((a, b) => score(b) - score(a) || a.login.localeCompare(b.login));
   return first ? { ...first, tied: rest.filter(p => score(p) === score(first)).length } : null;
 }
@@ -142,7 +145,96 @@ function persona(s: {
   return candidates.reduce<[number, Persona] | null>((best, c) => (!best || c[0] > best[0] ? c : best), null)?.[1] ?? null;
 }
 
-export function buildRecap(opened: PR[], reviewed: Reviewed[], timeZone: string) {
+/**
+ * Who approved the person's PRs without ever being asked on them, by distinct PRs.
+ * A team request counts as asking every member. Members aren't fetched, so PRs
+ * with a team request, or without a complete request history, are left out.
+ */
+function secretAdmirers(opened: PR[]) {
+  const admirers = new Map<string, { login: string; approved: number }>();
+  for (const pr of opened) {
+    if (!pr.requests || pr.requests.teamRequested) continue;
+    const asked = new Set([...pr.requests.events, ...pr.requests.outstanding].map(r => r.login.toLowerCase()));
+    const unasked = new Map<string, string>();
+    for (const r of pr.reviews) {
+      if (r.state !== "APPROVED" || !isReview(pr, r, false)) continue;
+      const key = r.author!.toLowerCase();
+      if (!asked.has(key)) unasked.set(key, r.author!);
+    }
+    for (const [key, login] of unasked) {
+      const a = admirers.get(key) ?? { login, approved: 0 };
+      a.approved++;
+      admirers.set(key, a);
+    }
+  }
+  return [...admirers.values()];
+}
+
+/** What a period's comparison looks at. `opened` holds human-authored PRs only. */
+function periodFacts({ opened, reviewed }: Period) {
+  const collaborators = new Map<string, string>();
+  const repos = new Map<string, string>();
+  const add = (map: Map<string, string>, name: string) => {
+    if (!map.has(name.toLowerCase())) map.set(name.toLowerCase(), name);
+  };
+  const authored = opened.filter(pr => !pr.isBot);
+  for (const pr of authored) {
+    add(repos, pr.repo);
+    for (const r of pr.reviews) if (isReview(pr, r, false)) add(collaborators, r.author!);
+  }
+  const authors = new Set<string>(), reviewedRepos = new Set<string>();
+  for (const { pr } of reviewed) {
+    add(collaborators, pr.author);
+    add(repos, pr.repo);
+    authors.add(pr.author.toLowerCase());
+    reviewedRepos.add(pr.repo.toLowerCase());
+  }
+  const firstReviews = authored.flatMap(pr => hoursToFirstReview(pr, false) ?? []);
+  return {
+    collaborators, repos,
+    medianLines: median(authored.map(finalPRSize)),
+    medianHoursToFirstReview: median(firstReviews),
+    authorsReviewed: authors.size,
+    reposReviewed: reviewedRepos.size,
+  };
+}
+
+/** Values for the selected period (`now`) and the one before it. */
+export type Change = { now: number | null; before: number | null };
+
+const byName = (a: string, b: string) => a.toLowerCase().localeCompare(b.toLowerCase());
+
+/**
+ * The selected period against `previous`, the one of the same length before
+ * it: new collaborators, and how the person's numbers moved. Null without a
+ * previous period, which the caller passes only when the store covers all of it.
+ */
+function compare(current: Period, previous: (Period & { since: string; until: string }) | null) {
+  if (!previous) return { newFriends: null, changes: null };
+  const now = periodFacts(current), before = periodFacts(previous);
+  const change = (pick: (f: typeof now) => number | null): Change => ({ now: pick(now), before: pick(before) });
+  return {
+    /** People who reviewed the person's PRs, or whose PRs they reviewed, now but not in the previous period. */
+    newFriends: [...now.collaborators].filter(([key]) => !before.collaborators.has(key)).map(([, login]) => login)
+      .sort(byName),
+    changes: {
+      since: previous.since,
+      until: previous.until,
+      medianLines: change(f => f.medianLines),
+      medianHoursToFirstReview: change(f => f.medianHoursToFirstReview),
+      authorsReviewed: change(f => f.authorsReviewed),
+      reposReviewed: change(f => f.reposReviewed),
+      collaborators: change(f => f.collaborators.size),
+      /** Repos the person opened or reviewed PRs in now, but not in the previous period. */
+      newRepos: [...now.repos].filter(([key]) => !before.repos.has(key)).map(([, repo]) => repo).sort(byName),
+    },
+  };
+}
+
+export function buildRecap(
+  opened: PR[], reviewed: Reviewed[], timeZone: string,
+  previous: (Period & { since: string; until: string }) | null = null,
+) {
   const given = new Map<string, number>();
   const repos = new Set<string>();
   const activity: Activity[] = [];
@@ -231,6 +323,8 @@ export function buildRecap(opened: PR[], reviewed: Reviewed[], timeZone: string)
     mvp: winner(partners.filter(p => p.received >= 2), p => p.received),
     fastest: winner(partners.filter(p => p.received >= MIN_SPEED_PRS), p => -p.medianHours),
     soulmate: winner(partners.filter(p => p.given >= 2 && p.received >= 2), p => Math.min(p.given, p.received)),
+    secretAdmirer: winner(secretAdmirers(opened.filter(pr => !pr.isBot)).filter(p => p.approved >= 2), p => p.approved),
+    ...compare({ opened, reviewed }, previous),
     rescues, firstReviews, raisedTheBar, authors: given.size, repos: repos.size,
     code, rhythm, stories: [...stories.values()],
   };
