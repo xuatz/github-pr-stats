@@ -255,10 +255,15 @@ test("cards go only to active recipients, including reviewers of other teams' wo
   try {
     const otherTeam = pr("outside", { title: "Outside team details", additions: 250,
       reviews: [review("alice", "APPROVED", "2026-11-02T09:10:00Z")] });
-    const own = pr("bob", { title: "Release <v2>", reviews: [
-      review("alice", "APPROVED", "2026-11-02T12:00:00Z"),
-      review("outside", "APPROVED", "2026-11-02T13:00:00Z"),
-    ] });
+    const own = pr("bob", {
+      title: "Release <v2>", state: "MERGED", mergedAt: "2026-11-02T14:00:00Z",
+      reviews: [
+        review("outside", "CHANGES_REQUESTED", "2026-11-02T10:00:00Z"),
+        review("outside", "CHANGES_REQUESTED", "2026-11-02T11:00:00Z"),
+        review("alice", "APPROVED", "2026-11-02T12:00:00Z"),
+        review("outside", "APPROVED", "2026-11-02T13:00:00Z"),
+      ],
+    });
     await writeCards(dir, [own, otherTeam, pr("excluded"), pr("ci[bot]", { isBot: true })],
       { ...opts, since: "2026-01-01", until: "2026-12-31", includeBots: true },
       ["Alice", "bob", "inactive", "excluded", "ci[bot]"], ["Excluded"]);
