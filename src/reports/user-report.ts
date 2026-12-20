@@ -9,8 +9,8 @@ import {
   type ApprovalKind, approvalShares, classifyApprovals, countedPRs, DEFAULT_RUBBER_STAMP, finalPRSize, firstApproval, hours, hoursToFirstReview,
   isReview, isRubberStamp, median, type PR, type Review, reviewStartedAt, type RubberStampThresholds, waitStart,
 } from "./aggregate.ts";
-import { buildRecap } from "./recap.ts";
-import { dayWindow } from "../github/search-range.ts";
+import { buildRecap, type Period, type Reviewed } from "./recap.ts";
+import { dayWindow, previousPeriod } from "../github/search-range.ts";
 
 export type UserReportOptions = {
   /** The person the report is about. Matched case-insensitively, as GitHub does. */
@@ -27,6 +27,12 @@ export type UserReportOptions = {
   rubberStamp?: RubberStampThresholds;
   /** IANA time zone for the recap's calendar facts (busiest month, weekday, hour, streak). */
   timeZone: string;
+  /**
+   * PRs read for the period of the same length before `since`, as for this one,
+   * or null when the PR store doesn't cover all of it. The recap compares the
+   * two periods only when these are given.
+   */
+  previous?: PR[] | null;
 };
 
 export type AuthoredPR = {
@@ -112,6 +118,30 @@ export function describeScope(o: { org: string; repos: string[]; excludeRepos: s
 const byTime = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
 
 /**
+ * The recap's inputs for one period, people only: human PRs `isUser` opened in
+ * it, and human PRs by others with a Review by `isUser` submitted in it.
+ */
+function recapPeriod(unique: (PR & { author: string })[], isUser: (x: string | null) => boolean, inRange: (ts: string) => boolean,
+  includeBots: boolean): Period {
+  const opened = unique.filter((pr) => isUser(pr.author) && inRange(pr.createdAt));
+  const reviewed: Reviewed[] = [];
+  for (const pr of unique) {
+    if (isUser(pr.author) || pr.isBot) continue;
+    const mine = pr.reviews
+      .filter((r) => isUser(r.author) && isReview(pr, r, includeBots))
+      .sort((x, y) => byTime(x.submittedAt!, y.submittedAt!));
+    const inRangeReviews = mine.filter((r) => inRange(r.submittedAt!));
+    if (!inRangeReviews.length || mine[0].isBot) continue;
+    const firstAt = mine[0].submittedAt!;
+    reviewed.push({
+      pr, firstReviewAt: firstAt, mine, inRange: inRangeReviews,
+      turnaroundHours: inRange(firstAt) ? hours(waitStart(pr, firstAt), firstAt) : null,
+    });
+  }
+  return { opened, reviewed };
+}
+
+/**
  * The personal report for `opts.login` from already-fetched PRs. Pass every
  * PR in scope so missing request histories count toward coverage, or supply
  * the person's precomputed requests when building all reports together.
@@ -150,7 +180,6 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions, requests?: U
   // ---- reviews ----
   const byState: ReviewStateCounts = { approved: 0, changesRequested: 0, commented: 0, dismissed: 0 };
   const reviewedPRs: ReviewedPR[] = [];
-  const humanReviews = [];
   let rubberStampApprovals = 0, leadingApprovals = 0, followOnApprovals = 0;
   for (const pr of unique) {
     if (isUser(pr.author)) continue; // a Review is by someone other than the author
@@ -179,10 +208,6 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions, requests?: U
     const counts = inRange(firstAt);
     const startedAt = mine.map(reviewStartedAt).reduce((a, b) => a < b ? a : b);
     const start = waitStart(pr, startedAt);
-    const turnaroundHours = counts ? hours(waitStart(pr, firstAt), firstAt) : null;
-    if (!pr.isBot && !mine[0].isBot) {
-      humanReviews.push({ pr, firstReviewAt: firstAt, turnaroundHours, mine, inRange: inRangeReviews });
-    }
     reviewedPRs.push({
       repo: pr.repo, number: pr.number, title: pr.title, url: pr.url, author: pr.author,
       states: inRangeReviews.map((r) => r.state),
@@ -202,11 +227,20 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions, requests?: U
 
   reviewedPRs.sort((x, y) => byTime(x.firstReviewAt, y.firstReviewAt));
 
+  const current = recapPeriod(unique, isUser, inRange, includeBots);
+  let previous = null;
+  if (opts.previous) {
+    const period = previousPeriod(opts.since, opts.until);
+    const window = dayWindow(period.since, period.until);
+    const earlier = countedPRs([...new Map(opts.previous.map((p) => [p.id, p])).values()], includeBots);
+    previous = { ...period, ...recapPeriod(earlier, isUser, (ts) => ts >= window.from && ts <= window.to, includeBots) };
+  }
+
   return {
     requests: requests ?? reviewRequests(unique.filter((p) => inRange(p.createdAt)), includeBots, login),
     login: opts.login, org: opts.org, since: opts.since, until: opts.until, scope: opts.scope,
     includeBots, generatedAt: opts.now.toISOString(), rubberStamp,
-    recap: buildRecap(opened, humanReviews, opts.timeZone),
+    recap: buildRecap(current.opened, current.reviewed, opts.timeZone, previous),
     authored: {
       opened: authoredPRs.length,
       merged: authoredPRs.filter((p) => p.state === "merged").length,

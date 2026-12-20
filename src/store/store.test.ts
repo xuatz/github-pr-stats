@@ -4,7 +4,7 @@ import { rawPR } from "../github/test-fixtures.ts";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
-import { defaultStorePath, isCovered, openStore } from "./store.ts";
+import { defaultStorePath, isCovered, openStore, readPreviousPeriod } from "./store.ts";
 
 describe("defaultStorePath", () => {
   test("$XDG_DATA_HOME/github-pr-stats/store.sqlite", () => {
@@ -100,5 +100,27 @@ describe("coverage", () => {
     } finally {
       rmSync(dirname(dirname(path)), { recursive: true, force: true });
     }
+  });
+});
+
+describe("readPreviousPeriod", () => {
+  const cov = (target: "org:acme" | "org:foo", coveredFrom: string) => ({
+    target, coveredFrom, updatedFrom: coveredFrom, syncedAt: "2026-12-01T00:00:00Z", queryVersion: "abc", fullFetchSeconds: 1,
+  });
+
+  test("reads the period of the same length just before, only when every target covers all of it", () => {
+    const store = openStore(":memory:");
+    store.write([
+      rawPR({ id: "first-day", createdAt: "2026-10-02T00:00:00Z", updatedAt: "2026-10-02T00:00:00Z" }),
+      rawPR({ id: "day-before", createdAt: "2026-10-01T23:59:59Z", updatedAt: "2026-10-01T23:59:59Z" }),
+      rawPR({ id: "current", createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z" }),
+    ], "2026-12-01T00:00:00Z");
+    // 2026-11-01..2026-11-30 is 30 days, so the period before is 2026-10-02..2026-10-31.
+    store.saveCoverage(cov("org:acme", "2026-10-02T00:00:00Z"));
+    expect(readPreviousPeriod(store, ["org:acme"], "2026-11-01", "2026-11-30")?.map((n) => n.id)).toEqual(["first-day"]);
+
+    store.saveCoverage(cov("org:foo", "2026-10-03T00:00:00Z"));
+    expect(readPreviousPeriod(store, ["org:acme", "org:foo"], "2026-11-01", "2026-11-30")).toBeNull();
+    expect(readPreviousPeriod(store, ["org:acme", "user:never-synced"], "2026-11-01", "2026-11-30")).toBeNull();
   });
 });

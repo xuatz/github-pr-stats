@@ -18,7 +18,7 @@ import {
 } from "./scope/scope.ts";
 import { dayWindow, searchAllInRange, type SearchWindow } from "./github/search-range.ts";
 import { fetchWithRetry } from "./github/retry.ts";
-import { defaultStorePath, oldestSync, openStore, type TargetCoverage } from "./store/store.ts";
+import { defaultStorePath, oldestSync, openStore, readPreviousPeriod, type TargetCoverage } from "./store/store.ts";
 import { longestSyncQuery, offlineWarnings, syncTarget, syncTargetsFor } from "./store/sync.ts";
 import { splitReviewers } from "./reports/team.ts";
 import { buildUserReport, describeScope, MIN_REPO_PRS, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./reports/user-report.ts";
@@ -305,7 +305,11 @@ async function loadFromStore(owners: Owner[], myRepos: RepoRef[] | null) {
   );
   const dataAsOf = oldestSync(targets.map((t) => store.coverage(t)));
   if (dataAsOf) console.log(`Data as of ${dataAsOf.slice(0, 16).replace("T", " ")} UTC`);
-  return { targets, nodes: store.read(targets, dayWindow(since, until)), dataAsOf, storeJson: { targets: info } };
+  return {
+    targets, nodes: store.read(targets, dayWindow(since, until)), dataAsOf, storeJson: { targets: info },
+    // For the recap's comparison with the period before; null unless the store already covers it.
+    previousNodes: readPreviousPeriod(store, targets, since, until),
+  };
 }
 
 // ---------- scope ----------
@@ -399,7 +403,8 @@ if (import.meta.main && !args.user) {
   if (filter.empty) exitWithError("Nothing to report: every --author/--team member or repo is excluded.");
 
   const started = Date.now();
-  const { targets, nodes, dataAsOf, storeJson } = await loadFromStore(owners, args["my-repos"] ? repoFilter : null);
+  const { targets, nodes, previousNodes, dataAsOf, storeJson } =
+    await loadFromStore(owners, args["my-repos"] ? repoFilter : null);
   const allPRs = nodes.filter(filter.keep).map((n) => toPR(n, showOwner));
   // The team report counts only PRs created in the range: older PRs feed people's review sections.
   const prs = prsCreatedInRange(allPRs, since, until);
@@ -569,6 +574,7 @@ if (import.meta.main && !args.user) {
     now: new Date(),
     rubberStamp,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    previous: previousNodes?.filter(filter.keep).map((n) => toPR(n, showOwner)) ?? null,
   };
   const people = buildPeople(allPRs, personOptions);
   printReviewRequests(people.requests, false);
@@ -578,7 +584,10 @@ if (import.meta.main && !args.user) {
       authors: [], repos: repoFilter, excludeAuthors: args["exclude-author"], excludeRepos: excludeRepoFilter,
     });
     const cardPRs = recipients ? nodes.filter(cardFilter.keep).map(n => toPR(n, showOwner)) : allPRs;
-    const files = await writeCards(args.cards, cardPRs, personOptions, recipients, args["exclude-author"]);
+    const cardOptions = recipients
+      ? { ...personOptions, previous: previousNodes?.filter(cardFilter.keep).map(n => toPR(n, showOwner)) ?? null }
+      : personOptions;
+    const files = await writeCards(args.cards, cardPRs, cardOptions, recipients, args["exclude-author"]);
     console.log(`Wrote ${files.length} recap cards to ${args.cards}`);
   }
   console.log("\n=== People (authored PRs created in range; reviews submitted in range, on PRs created any time) ===");
@@ -737,7 +746,7 @@ async function runUserReport(o: {
   if (filter.empty) exitWithError("Nothing to report: every --repo is excluded.");
 
   const started = Date.now();
-  const { targets, nodes, dataAsOf, storeJson } = await loadFromStore(owners, o.myRepos ? repoFilter : null);
+  const { targets, nodes, previousNodes, dataAsOf, storeJson } = await loadFromStore(owners, o.myRepos ? repoFilter : null);
   // Even PRs without a known link to this person may have missing request history.
   const prs = nodes.filter(filter.keep).map((n) => toPR(n, showOwner));
   console.log(`\n${prs.length} PRs in scope, ${offline ? "read" : "synced and read"} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
@@ -749,6 +758,7 @@ async function runUserReport(o: {
     now: new Date(),
     rubberStamp,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    previous: previousNodes?.filter(filter.keep).map((n) => toPR(n, showOwner)) ?? null,
   };
   const report = buildUserReport(prs, personOptions);
   printUserReport(report);
