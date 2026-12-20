@@ -206,7 +206,7 @@ describe("HTML People section", () => {
     // 15k table rows (5k authored + 10k reviewed); the CSS and notes appear once.
     expect(h.length).toBeLessThan(6_000_000);
     expect(h.split("<style>").length).toBe(2);
-    expect(h.split("Request response time separately").length).toBe(2);
+    expect(h.split("Request response time is different").length).toBe(2);
   });
 });
 

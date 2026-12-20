@@ -21,7 +21,7 @@ import { fetchWithRetry } from "./github/retry.ts";
 import { defaultStorePath, oldestSync, openStore, type TargetCoverage } from "./store/store.ts";
 import { longestSyncQuery, offlineWarnings, syncTarget, syncTargetsFor } from "./store/sync.ts";
 import { splitReviewers } from "./reports/team.ts";
-import { buildUserReport, describeScope, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./reports/user-report.ts";
+import { buildUserReport, describeScope, MIN_REPO_PRS, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "./reports/user-report.ts";
 import { getToken, githubSearch } from "./github/sync-network.ts";
 
 /**
@@ -803,8 +803,10 @@ function printUserReport(r: UserReport) {
         `${v.followOnApprovals} follow-on (${pctOf(v.followOnShare)}).`,
     );
     if (v.timedPRs) {
+      console.log(`How fast ${r.login} starts reviewing, by repository ` +
+        `(at least ${MIN_REPO_PRS} reviewed PRs first, then the rest; fastest first):`);
       console.table(v.turnaroundByRepo.map((row) => ({
-        repo: row.repo, "timed PRs": row.timedPRs, "median turnaround": fmtH(row.medianTurnaroundHours),
+        repo: row.repo, "PRs reviewed": row.timedPRs, "median wait": fmtH(row.medianTurnaroundHours),
       })));
     }
     console.table(v.prs.map((p) => ({

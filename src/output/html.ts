@@ -10,7 +10,7 @@ import { MIN_SPEED_PRS } from "../reports/recap.ts";
 import type { Seasonality } from "../reports/seasonality.ts";
 import type { People } from "../reports/people.ts";
 import type { Report } from "../reports/report.ts";
-import { STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "../reports/user-report.ts";
+import { MIN_REPO_PRS, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "../reports/user-report.ts";
 
 export const esc = (s: unknown) =>
   String(s).replace(/[&<>"']/g, (c) =>
@@ -453,7 +453,7 @@ tbody th{font-weight:normal}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .bar{display:inline-block;height:8px;width:calc(var(--w) * .8);max-width:80px;background:var(--s1);border-radius:2px;margin-right:6px;vertical-align:middle}
 details{margin:8px 0}summary{cursor:pointer;color:var(--muted)}
-.all-repos:not(:checked) ~ .scroll tbody tr:nth-child(n+${REPO_LIMIT + 1}){display:none}
+.all-repos:not(:checked) ~ .scroll tr.more{display:none}
 #pr-details summary{color:var(--fg);font-weight:600}
 .heatmap{width:auto}.heatmap td,.heatmap th{border:1px solid var(--bg)}
 .heatmap .cell{min-width:28px;text-align:center;font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--s1) var(--k,0%),var(--surface))}
@@ -740,18 +740,30 @@ function userAuthored(r: UserReport, style: PersonStyle) {
     : `<h3>PRs created in range</h3>${body}`;
 }
 
-function repoTurnaround(r: UserReport, o: RenderOptions) {
+function repoTurnaround(r: UserReport, style: PersonStyle, o: RenderOptions) {
   const repos = r.reviews.turnaroundByRepo;
   if (!repos.length) return "";
+  // Rows come well-sampled first. Show up to REPO_LIMIT of those, or of the
+  // fastest when no repository has enough PRs yet.
+  const sampled = repos.filter((row) => row.timedPRs >= MIN_REPO_PRS).length;
+  const shown = Math.min(sampled || repos.length, REPO_LIMIT);
   const id = `all-repos-${esc(r.login)}`;
-  // Keep a single table so sorting still includes the collapsed rows.
-  const toggle = repos.length > REPO_LIMIT
+  // Keep a single table so sorting still includes the hidden rows; they carry a class, not a position.
+  const toggle = repos.length > shown
     ? `<input type="checkbox" class="all-repos" id="${id}"> <label for="${id}">Show all ${repos.length} repositories</label>`
     : "";
-  return `<div><h4>Review turnaround by repository</h4>` + toggle +
-    table(["Repo", "Timed PRs", "Median turnaround"], repos.map((row) => [
-      repoLink(row.repo, o), String(row.timedPRs), fmtH(row.medianTurnaroundHours),
-    ]), [1, 2]) + "</div>";
+  const caption = style === "full"
+    ? `<p class="muted">The middle (median) wait from a PR being ready for review to ${esc(r.login)} starting to review it. ` +
+      (sampled
+        ? `Showing repositories where ${esc(r.login)} reviewed at least ${MIN_REPO_PRS} PRs, fastest first.`
+        : `No repository has ${MIN_REPO_PRS} reviewed PRs yet, so these are the fastest.`) + `</p>`
+    : "";
+  const rows = repos.map((row, i) =>
+    `<tr${i < shown ? "" : ' class="more"'}><th scope="row">${repoLink(row.repo, o)}</th>` +
+    `<td class="num">${row.timedPRs}</td><td class="num">${fmtH(row.medianTurnaroundHours)}</td></tr>`);
+  return `<div><h4>How fast ${esc(r.login)} starts reviewing, by repository</h4>` + caption + toggle +
+    `<div class="scroll"><table><thead><tr><th scope="col">Repository</th><th scope="col" class="num">PRs reviewed</th>` +
+    `<th scope="col" class="num">Median wait</th></tr></thead><tbody>${rows.join("")}</tbody></table></div></div>`;
 }
 
 function userReviews(r: UserReport, style: PersonStyle, o: RenderOptions) {
@@ -775,9 +787,9 @@ function userReviews(r: UserReport, style: PersonStyle, o: RenderOptions) {
       `${v.followOnApprovals} follow-on (${pct(v.followOnShare)}).</p>`;
   const body = v.prs.length
     ? summary +
-      repoTurnaround(r, o) +
+      repoTurnaround(r, style, o) +
       (full
-        ? `<p class="muted">${esc(TURNAROUND_NOTE)} Every review counts in the totals; only the first on each PR gives a turnaround.</p>`
+        ? `<p class="muted">${esc(TURNAROUND_NOTE)} Totals count every review; the wait uses only their first review on each PR.</p>`
         : "")
     : `<p>No matching activity.</p>`;
   return full

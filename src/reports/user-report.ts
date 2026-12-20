@@ -90,6 +90,7 @@ export type UserReport = {
     byState: ReviewStateCounts;
     medianTurnaroundHours: number | null;
     timedPRs: number;
+    /** Repositories with at least `MIN_REPO_PRS` timed PRs first, then the rest; fastest median first within each. */
     turnaroundByRepo: { repo: string; timedPRs: number; medianTurnaroundHours: number }[];
     /** Possible **Rubber-stamp approvals** the person gave in the range. */
     rubberStampApprovals: number;
@@ -195,7 +196,9 @@ export function buildUserReport(prs: PR[], opts: UserReportOptions, requests?: U
     turnaroundHours === null ? [] : [{ repo, hours: turnaroundHours }]);
   const turnaroundByRepo = Array.from(Map.groupBy(timed, (p) => p.repo), ([repo, samples]) => ({
     repo, timedPRs: samples.length, medianTurnaroundHours: median(samples.map((p) => p.hours))!,
-  })).sort((a, b) => a.medianTurnaroundHours - b.medianTurnaroundHours || a.repo.localeCompare(b.repo));
+  })).sort((a, b) =>
+    Number(b.timedPRs >= MIN_REPO_PRS) - Number(a.timedPRs >= MIN_REPO_PRS) ||
+    a.medianTurnaroundHours - b.medianTurnaroundHours || a.repo.localeCompare(b.repo));
 
   reviewedPRs.sort((x, y) => byTime(x.firstReviewAt, y.firstReviewAt));
 
@@ -231,9 +234,16 @@ export const STATE_LABEL: Record<Review["state"], string> = {
   DISMISSED: "dismissed", PENDING: "pending",
 };
 
+/**
+ * Repositories with fewer timed PRs than this sort after the rest in
+ * `turnaroundByRepo`: a median of one or two PRs says little about a reviewer.
+ */
+export const MIN_REPO_PRS = 5;
+
 /** One line on what turnaround is measured from, shown under every review list. */
 export const TURNAROUND_NOTE =
-  "Turnaround runs from ready for review to the earliest start of a submitted review by that person, " +
-  "including unsolicited reviews. PRs opened ready or reviewed as drafts count from creation. " +
-  "GitHub review creation estimates the start. Older records use submission time when creation is missing. " +
-  "Request response time separately measures the wait from each individual request to a submitted review.";
+  "Turnaround is how long a PR waited before the reviewer started their first review on it, " +
+  "whether or not they were asked. The wait starts when the PR is marked ready for review, " +
+  "or when it was opened if it was never a draft or was reviewed as a draft. " +
+  "A review starts when GitHub created it (older data uses when it was submitted). " +
+  "Request response time is different: the wait from each review request to the requested person's review.";
