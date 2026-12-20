@@ -258,7 +258,7 @@ describe("approvers (possible rubber stamps, leading, follow-on) in the report",
     const row = (login: string) => html.split("<tr>").find((line) => line.includes(`>${login}<`))!
       .split("</tr>")[0].replace(/<[^>]*>/g, " ").trim().split(/\s+/);
     expect(row("carol")).toEqual(["carol", "1", "0", "0%", "1", "100%", "0", "0%"]);
-    expect(row("bob")).toEqual(["bob", "1", "1", "100%", "0", "–", "0", "–"]);
+    expect(row("bob")).toEqual(["bob", "1", "1", "100%", "0", "0%", "0", "0%"]);
     expect(html.indexOf(">bob<")).toBeLessThan(html.indexOf(">carol<"));
     expect(html).toContain("&lt;i&gt;dave&lt;/i&gt;");
     expect(html).not.toContain("<i>dave</i>");

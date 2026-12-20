@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   aggregate, approvalShares, approverStats, classifyApprovals, firstApproval, hoursToFirstApproval, isRubberStamp,
-  type PR, repoHealth, type Review, rubberStampPRs, rubberStampShare, sizeStats, sortedApprovers,
+  type PR, repoHealth, type Review, rubberStampPRs, sizeStats, sortedApprovers,
 } from "./aggregate.ts";
 
 // PRs in the shape searchPRs() builds and `--json` dumps under "prs".
@@ -557,10 +557,8 @@ describe("leading vs follow-on approvals", () => {
       carol: { approvals: 2, rubberStamps: 0, leading: 2, followOn: 0 },
       dave: { approvals: 1, rubberStamps: 0, leading: 1, followOn: 0 },
     });
-    expect(rubberStampShare(approvers.bob)).toBe(1 / 3);
-    expect(rubberStampShare(approvers.carol)).toBe(0);
-    const { leading, followOn } = approvers.bob;
-    expect(approvalShares(leading, followOn)).toEqual({ leadingShare: 0, followOnShare: 1 });
+    expect(approvalShares(approvers.bob)).toEqual({ rubberStampShare: 1 / 3, leadingShare: 0, followOnShare: 2 / 3 });
+    expect(approvalShares(approvers.carol).rubberStampShare).toBe(0);
   });
 
   test("sortedApprovers puts the most possible rubber stamps first, then most approvals, then login", () => {

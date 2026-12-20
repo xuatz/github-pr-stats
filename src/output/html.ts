@@ -5,7 +5,7 @@
 // (#34, serve.ts) renders the same pages with `served` links, a filter form
 // and a small table-sorting script.
 
-import { approvalShares, median, rubberStampShare, SIZE_BUCKETS, sortedApprovers } from "../reports/aggregate.ts";
+import { approvalShares, median, SIZE_BUCKETS, sortedApprovers } from "../reports/aggregate.ts";
 import { type Change, MIN_SPEED_PRS } from "../reports/recap.ts";
 import type { Seasonality } from "../reports/seasonality.ts";
 import type { People } from "../reports/people.ts";
@@ -382,11 +382,11 @@ function approvals(r: Report, o: RenderOptions) {
   const team = r.team;
   const { minLines, maxHours } = r.rubberStamp;
   const rows = sortedApprovers(r.approvers).map(([login, s]) => {
-    const { leadingShare, followOnShare } = approvalShares(s.leading, s.followOn);
+    const { rubberStampShare, leadingShare, followOnShare } = approvalShares(s);
     return [
       who(login, o),
       ...(team ? [team.inTeam[login] ? "in-team" : "external"] : []),
-      String(s.approvals), String(s.rubberStamps), pct(rubberStampShare(s)),
+      String(s.approvals), String(s.rubberStamps), pct(rubberStampShare),
       String(s.leading), pct(leadingShare),
       String(s.followOn), pct(followOnShare),
     ];
@@ -397,8 +397,8 @@ function approvals(r: Report, o: RenderOptions) {
     `is an approval given within ${esc(maxHours)}h of the PR being ready for review, on a PR whose final size is ` +
     `over ${esc(minLines)} lines. It measures elapsed time only: treat it as a prompt to look at that reviewer's ` +
     `approvals, not as a verdict. A <em>leading</em> approval is the first on a PR that wasn't a possible rubber ` +
-    `stamp; a <em>follow-on</em> approval came after someone else's leading approval, and both percentages are out of ` +
-    `leading plus follow-on. Only each person's first approval on a PR counts. Which commit an approval was made ` +
+    `stamp. A <em>follow-on</em> approval came after someone else's leading approval. All three percentages use ` +
+    `each reviewer's total approvals, counting only their first approval per PR. Which commit an approval was made ` +
     `on isn't fetched, so an approval after new commits still counts as a follow-on.</p>` +
     (rows.length
       ? table(["Reviewer", ...(team ? ["Team"] : []), "Approvals", "Possible rubber stamps", "Rubber-stamp %",
@@ -796,7 +796,7 @@ function repoTurnaround(r: UserReport, style: PersonStyle, o: RenderOptions) {
 function userReviews(r: UserReport, style: PersonStyle, o: RenderOptions) {
   const v = r.reviews;
   const s = v.byState;
-  const eligible = v.leadingApprovals + v.followOnApprovals;
+  const totalApprovals = v.rubberStampApprovals + v.leadingApprovals + v.followOnApprovals;
   const full = style === "full";
   const states = `${s.approved} approved, ${s.changesRequested} changes requested, ${s.commented} commented` +
     (s.dismissed ? `, ${s.dismissed} dismissed` : "");
@@ -806,8 +806,8 @@ function userReviews(r: UserReport, style: PersonStyle, o: RenderOptions) {
       ["Median review turnaround", fmtH(v.medianTurnaroundHours), `to first review start · ${v.timedPRs} PRs`],
       ["Possible rubber stamps", String(v.rubberStampApprovals),
         `approvals within ${r.rubberStamp.maxHours}h on PRs over ${r.rubberStamp.minLines} lines`],
-      ["Leading approvals", eligible ? `${v.leadingApprovals} of ${eligible} (${pct(v.leadingShare)})` : "–",
-        `${v.followOnApprovals} follow-on (${pct(v.followOnShare)}). Counts first approvals per PR excluding possible rubber stamps.`],
+      ["Leading approvals", totalApprovals ? `${v.leadingApprovals} of ${totalApprovals} (${pct(v.leadingShare)})` : "–",
+        `${v.followOnApprovals} follow-on (${pct(v.followOnShare)}). Counts your first approval on each PR, including possible rubber stamps.`],
     ])
     : `<p>${v.prsReviewed} PRs reviewed: ${states}. Median turnaround ${fmtH(v.medianTurnaroundHours)} (${v.timedPRs} timed PRs). ` +
       `Approvals: ${v.rubberStampApprovals} possible rubber stamps, ${v.leadingApprovals} leading (${pct(v.leadingShare)}), ` +

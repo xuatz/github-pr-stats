@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { Octokit } from "octokit";
 import {
-  aggregate, approverStats, DEFAULT_RUBBER_STAMP, approvalShares, rubberStampShare, median, repoHealth,
+  aggregate, approverStats, DEFAULT_RUBBER_STAMP, approvalShares, median, repoHealth,
   rubberStampPRs, type RubberStampThresholds, SIZE_BUCKETS, sizeStats, sortedApprovers,
 } from "./reports/aggregate.ts";
 import { createResponseCache, defaultCacheDir } from "./github/cache.ts";
@@ -524,13 +524,13 @@ if (import.meta.main && !args.user) {
   if (Object.keys(approvers).length) {
     console.table(
       sortedApprovers(approvers).map(([login, s]) => {
-        const { leadingShare, followOnShare } = approvalShares(s.leading, s.followOn);
+        const { rubberStampShare, leadingShare, followOnShare } = approvalShares(s);
         return {
           reviewer: login,
           ...(team && { team: team.inTeam[login] ? "in-team" : "external" }),
           approvals: s.approvals,
           "rubber stamps": s.rubberStamps,
-          "rubber-stamp %": pctOf(rubberStampShare(s)),
+          "rubber-stamp %": pctOf(rubberStampShare),
           leading: s.leading,
           "leading %": pctOf(leadingShare),
           "follow-on": s.followOn,
@@ -541,8 +541,8 @@ if (import.meta.main && !args.user) {
     console.log(
       "Rubber stamp: an approval that meets the thresholds above (change them with --rubber-stamp-min-lines and " +
         "--rubber-stamp-max-hours). It measures elapsed time only: a prompt to look at the reviewer's approvals, " +
-        "not a verdict. Follow-on: given after someone else's approval that wasn't a rubber stamp; leading % and follow-on % are " +
-        "out of leading plus follow-on. An approval after new commits still counts as a follow-on.",
+        "not a verdict. A follow-on approval comes after someone else's leading approval. All three percentages use " +
+        "each reviewer's total approvals, counting only their first approval per PR. An approval after new commits still counts as a follow-on.",
     );
   } else {
     console.log("None.");
@@ -640,8 +640,7 @@ if (import.meta.main && !args.user) {
             sortedApprovers(approvers).map(([k, v]) => [k, {
               ...v,
               ...(team && { inTeam: team.inTeam[k] }),
-              rubberStampShare: rubberStampShare(v),
-              ...approvalShares(v.leading, v.followOn),
+              ...approvalShares(v),
             }]),
           ),
           repos,
