@@ -246,6 +246,18 @@ describe("--user flag conflicts", () => {
 
 // Consumer: the person page and --user HTML highlight cards.
 describe("personal review recap", () => {
+  test("the card shows only the next two eligible reviewers, sharing medals for ties", () => {
+    const r = build(Array.from({ length: 4 }, (_, i) => pr("alice", {
+      reviews: ["dan", "bob", ...(i < 3 ? ["carol"] : []), ...(i < 2 ? ["eve"] : [])]
+        .map(login => review(login, "COMMENTED", "2026-11-02T10:00:00Z")),
+    })));
+    const card = renderCardHtml(r).replace(/<[^>]+>/g, "");
+    expect(card).toContain("bob (tied with 1 more)");
+    expect(card).toContain("🥇 dan · 4 PRs");
+    expect(card).toContain("🥉 carol · 3 PRs");
+    expect(card).not.toContain("eve · 2 PRs");
+  });
+
   test("fastest uses each reviewer's first review per PR and requires five distinct PRs", () => {
     const opened = Array.from({ length: 6 }, (_, i) => pr("alice", {
       readyForReviewAt: "2026-11-03T10:00:00Z",
@@ -277,8 +289,12 @@ describe("personal review recap", () => {
       ],
     })));
 
-    expect(report(75, 62).recap.fastest).toMatchObject({ login: "carol", received: 62 });
-    expect(report(12, 10).recap.fastest).toMatchObject({ login: "dan", received: 6 });
+    const frequent = report(75, 62).recap.fastest;
+    expect(frequent).toMatchObject({ login: "carol", received: 62 });
+    expect(frequent?.runnersUp.map(p => p.login)).toEqual(["bob"]);
+    const similar = report(12, 10);
+    expect(similar.recap.fastest).toMatchObject({ login: "dan", received: 6 });
+    expect(renderCardHtml(similar)).toContain("carol · 15 min median");
   });
 
   test("the strongest partnership maximizes the smaller count, including reviews of older PRs", () => {
@@ -293,6 +309,7 @@ describe("personal review recap", () => {
     ];
     const r = build([...pair("bob", 10, 2), ...pair("carol", 3, 4)]);
     expect(r.recap.soulmate).toMatchObject({ login: "carol", given: 4, received: 3 });
+    expect(renderCardHtml(r)).toContain("bob · 2 of theirs, 10 of yours");
   });
 
   test("rescues require the first human review in range after strictly more than a day of waiting", () => {
@@ -413,7 +430,7 @@ describe("personal review recap", () => {
       pr("alice", { requests: { events: [], outstanding: [], teamRequested: true }, reviews: approved("dan", "eve") }),
       pr("alice", { reviews: approved("dan", "eve") }),
     ]);
-    expect(r.recap.secretAdmirer).toEqual({ login: "carol", approved: 2, tied: 0 });
+    expect(r.recap.secretAdmirer).toEqual({ login: "carol", approved: 2, tied: 0, runnersUp: [] });
     expect(renderUserHtml(r)).toContain("Approved 2 of your PRs without being asked to review them");
   });
 
