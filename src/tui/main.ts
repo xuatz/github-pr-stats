@@ -10,8 +10,8 @@ import { loadReports, type ReportKind } from "./reports.ts";
 
 const help = `Usage: bun run tui [--store <path>]
 
-Choose a report, stored targets and dates, then select people for individual
-HTML files. Reads the local PR store without syncing or contacting GitHub.
+Choose a report, stored targets and dates, then select people or repositories
+for separate HTML files. Reads the local PR store without syncing or contacting GitHub.
 
   --store <path>   SQLite file shared with stats, sync and serve
   -h, --help       Show this help`;
@@ -22,26 +22,30 @@ async function ask<T>(prompt: Promise<T | typeof ui.CANCEL_SYMBOL>): Promise<T> 
   return answer;
 }
 
-async function choosePeriod(coverage: TargetCoverage[]) {
+type Period = { since: string; until: string };
+
+export function periodOptions(kind: ReportKind, earliest: string, latest: string) {
+  const recent = (days: number) => {
+    const since = new Date(Date.parse(latest) - (days - 1) * 86400_000).toISOString().slice(0, 10);
+    return { value: { since, until: latest }, label: `Last ${days} days`, hint: `through ${latest}` };
+  };
+  const options: ui.Option<Period | "custom">[] = [];
+  if (kind === "repo-cards") options.push(recent(365));
+  for (let year = Number(latest.slice(0, 4)); year >= Number(earliest.slice(0, 4)); year--) {
+    const value = { since: `${year}-01-01`, until: `${year}-12-31` };
+    options.push({ value, label: String(year), hint: "Jan 1 – Dec 31" });
+  }
+  options.push(recent(90), { value: "custom", label: "Custom dates" });
+  return options;
+}
+
+async function choosePeriod(kind: ReportKind, coverage: TargetCoverage[]) {
   const latest = coverage.map(c => c.syncedAt).sort().at(-1)!.slice(0, 10);
   const earliest = coverage.map(c => c.coveredFrom).sort()[0].slice(0, 10);
-  const years = [];
-  for (let year = Number(latest.slice(0, 4)); year >= Number(earliest.slice(0, 4)); year--) {
-    years.push({ value: String(year), label: String(year), hint: "Jan 1 – Dec 31" });
-  }
-  const period = await ask(ui.select({
-    message: "Report period (UTC)",
-    options: [
-      ...years,
-      { value: "recent", label: "Last 90 days", hint: `through ${latest}` },
-      { value: "custom", label: "Custom dates" },
-    ],
+  const period = await ask(ui.select<Period | "custom">({
+    message: "Report period (UTC)", options: periodOptions(kind, earliest, latest),
   }));
-  if (period === "recent") {
-    const since = new Date(Date.parse(latest) - 89 * 86400_000).toISOString().slice(0, 10);
-    return { since, until: latest };
-  }
-  if (period !== "custom") return { since: `${period}-01-01`, until: `${period}-12-31` };
+  if (period !== "custom") return period;
 
   const date = (message: string, fallback: string, min?: string) => ask(ui.text({
     message, defaultValue: fallback, placeholder: fallback,
@@ -56,10 +60,10 @@ async function choosePeriod(coverage: TargetCoverage[]) {
   return { since, until };
 }
 
-function chooseRecipients(people: string[], initialValues: string[] = []) {
+function chooseItems(items: string[], repos: boolean, initialValues: string[] = []) {
   return ask(ui.autocompleteMultiselect({
-    message: `Choose recipients · ${people.length} active people`,
-    options: people.map(login => ({ value: login, label: `@${login}`, hint: "Tab to toggle" })),
+    message: repos ? `Choose repositories · ${items.length} active repos` : `Choose recipients · ${items.length} active people`,
+    options: items.map(value => ({ value, label: repos ? value : `@${value}`, hint: "Tab to toggle" })),
     filter: (search, option) => option.value.toLowerCase().includes(search.toLowerCase().replace(/^@/, "")),
     initialValues, required: true, maxItems: 10,
   }));
@@ -86,6 +90,7 @@ async function chooseDirectory(fallback: string) {
 async function run(store: PRStore, stored: TargetCoverage[]) {
   const kinds: ui.Option<ReportKind>[] = [
     { value: "cards", label: "Report cards", hint: "Shareable highlights for each person" },
+    { value: "repo-cards", label: "Repository report cards", hint: "Shareable highlights for each repo · last 365 days by default" },
     { value: "personal", label: "Personal reports", hint: "PRs, reviews and requests for each person" },
     { value: "overview", label: "Overview", hint: "One report covering everyone" },
   ];
@@ -98,7 +103,7 @@ async function run(store: PRStore, stored: TargetCoverage[]) {
   const asOf = oldestSync(coverage)!;
   ui.log.info(`${targets.join(", ")} · Data as of ${asOf.slice(0, 16).replace("T", " ")} UTC`);
 
-  const range = await choosePeriod(coverage);
+  const range = await choosePeriod(kind, coverage);
   for (const warning of offlineWarnings(store, targets, range.since, () => "sync this target")) {
     ui.log.warn(warning);
   }
@@ -107,29 +112,32 @@ async function run(store: PRStore, stored: TargetCoverage[]) {
   }
 
   ui.log.step("Reading stored PRs…");
-  const reports = loadReports(store, targets, range);
-  if (!reports.people.length) {
-    ui.log.warn("No human authors or reviewers found. Try another period or target.");
+  const repos = kind === "repo-cards";
+  const reports = loadReports(store, targets, range, kind);
+  if (!reports.choices.length) {
+    ui.log.warn(repos ? "No repositories with human PRs or reviews found. Try another period or target."
+      : "No human authors or reviewers found. Try another period or target.");
     return ask(ui.confirm({ message: "Choose another report?" }));
   }
 
-  const individual = kind !== "overview";
-  let selected = individual ? await chooseRecipients(reports.people) : [];
+  const selectable = kind !== "overview";
+  const pattern = repos ? "<owner>.<name>.html" : "<login>.html";
+  let selected = selectable ? await chooseItems(reports.choices, repos) : [];
   let dir = await chooseDirectory(`~/pr-reports/${range.since}_${range.until}/${kind}`);
   while (true) {
-    const names = individual ? selected.map(login => `${login}.html`) : ["overview.html"];
+    const names = selectable ? selected.map(reports.filename) : ["overview.html"];
     const existing = names.filter(name => existsSync(join(dir, name)));
     ui.note([
       `${kinds.find(k => k.value === kind)!.label} · ${targets.join(", ")}`,
       `${range.since} → ${range.until} UTC`,
-      individual ? selected.map(s => "@" + s).join(", ") : `Everyone (${reports.people.length} people)`,
-      join(dir, names.length === 1 ? names[0] : "<login>.html"),
+      selectable ? selected.map(s => repos ? s : "@" + s).join(", ") : `Everyone (${reports.choices.length} people)`,
+      join(dir, names.length === 1 ? names[0] : pattern),
     ].join("\n"), "Review export");
     const action = await ask(ui.select({
       message: "Ready to export?",
       options: [
         { value: "generate", label: `Generate ${names.length} HTML file${names.length === 1 ? "" : "s"}` },
-        ...(individual ? [{ value: "edit", label: "Edit recipients" }] : []),
+        ...(selectable ? [{ value: "edit", label: repos ? "Edit repositories" : "Edit recipients" }] : []),
         { value: "directory", label: "Change output directory" },
         { value: "restart", label: "Start over" },
         { value: "cancel", label: "Cancel" },
@@ -137,7 +145,7 @@ async function run(store: PRStore, stored: TargetCoverage[]) {
     }));
     if (action === "cancel") throw ui.CANCEL_SYMBOL;
     if (action === "restart") return true;
-    if (action === "edit") selected = await chooseRecipients(reports.people, selected);
+    if (action === "edit") selected = await chooseItems(reports.choices, repos, selected);
     if (action === "directory") dir = await chooseDirectory(dir);
     if (action === "generate") {
       if (!existing.length || await ask(ui.confirm({
@@ -148,7 +156,7 @@ async function run(store: PRStore, stored: TargetCoverage[]) {
   }
 
   ui.log.step("Generating reports…");
-  const files = await reports.write(dir, kind, selected);
+  const files = await reports.write(dir, selected);
   ui.outro(`Wrote ${files.length === 1 ? files[0] : `${files.length} files in ${dir}`}`);
   return false;
 }
