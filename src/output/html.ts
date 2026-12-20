@@ -421,6 +421,8 @@ const RECAP_CSS = `
 .persona{font-size:1.05rem;margin:0 0 4px}
 `;
 
+const REPO_LIMIT = 10;
+
 const CSS = `
 :root{color-scheme:light;--bg:#fff;--fg:#191919;--muted:#666;--grid:#e6e6e6;--line:#d0d0d0;--surface:#f6f6f6;--s1:#257de0;--s2:#f47230}
 @media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#191919;--fg:#efefef;--muted:#9c9c9c;--grid:#333;--line:#444;--surface:#222;--s1:#338ced;--s2:#e76624}}
@@ -451,6 +453,8 @@ tbody th{font-weight:normal}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .bar{display:inline-block;height:8px;width:calc(var(--w) * .8);max-width:80px;background:var(--s1);border-radius:2px;margin-right:6px;vertical-align:middle}
 details{margin:8px 0}summary{cursor:pointer;color:var(--muted)}
+.all-repos:not(:checked) ~ .scroll tbody tr:nth-child(n+${REPO_LIMIT + 1}){display:none}
+#pr-details summary{color:var(--fg);font-weight:600}
 .heatmap{width:auto}.heatmap td,.heatmap th{border:1px solid var(--bg)}
 .heatmap .cell{min-width:28px;text-align:center;font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--s1) var(--k,0%),var(--surface))}
 .heatmap .cell.dark{color:#fff}
@@ -526,7 +530,8 @@ function peopleSection(r: Report, people: People, o: RenderOptions) {
   const sections = o.served ? "" : people.summary.map((p) => {
     const u = people.users[p.login];
     return `<details class="person" id="${esc(personId(p.login))}"><summary><strong>${esc(p.login)}</strong> · ` +
-      `${p.authored} authored, ${p.prsReviewed} reviewed</summary>${userAuthored(u, "compact")}${userReviews(u, "compact", o)}</details>`;
+      `${p.authored} authored, ${p.prsReviewed} reviewed</summary>` +
+      userAuthored(u, "compact") + userReviews(u, "compact", o) + prDetails(u, "compact", o) + "</details>";
   }).join("\n");
   return `<section id="people"><h2>People</h2>` +
     `<p class="muted">Everyone who authored a PR created in the range or submitted a review in the range on a PR ` +
@@ -721,32 +726,32 @@ type PersonStyle = "full" | "compact";
 function userAuthored(r: UserReport, style: PersonStyle) {
   const a = r.authored;
   const full = style === "full";
-  const flagged = a.prs.some((p) => p.possibleRubberStamp);
   const summary = full
     ? tiles([
       ["PRs opened", String(a.opened), `${a.merged} merged so far`],
       ["Median time to first review", fmtH(a.medianHoursToFirstReview), "from ready for review"],
     ])
     : `<p>Opened ${a.opened}, merged ${a.merged} so far, median time to first review ${fmtH(a.medianHoursToFirstReview)}.</p>`;
-  const body = a.prs.length
-    ? summary +
-      table(["PR", "Title", "Final PR size (lines)", "Time to first review", "State"],
-        a.prs.map((p) => [
-          prLink(p),
-          esc(p.title) + (p.possibleRubberStamp ? ` <span class="muted">(possible rubber-stamp approval)</span>` : ""),
-          String(p.finalLines), p.hoursToFirstReview === null ? "" : fmtH(p.hoursToFirstReview), p.state,
-        ]), [2, 3]) +
-      (flagged && full
-        ? `<p class="muted">A possible rubber-stamp approval flags the PR: its first approval came within ` +
-          `${esc(r.rubberStamp.maxHours)}h on a final PR size over ${esc(r.rubberStamp.minLines)} lines. ` +
-          `Elapsed time only, not a verdict.</p>`
-        : "")
-    : `<p>No matching activity.</p>`;
+  const body = a.prs.length ? summary : `<p>No matching activity.</p>`;
   return full
     ? `<section id="authored"><h2>PRs created in range</h2>` +
       `<p class="muted">PRs ${esc(r.login)} opened from ${esc(r.since)} to ${esc(r.until)}. Merged counts merges up to now.</p>` +
       body + `</section>`
     : `<h3>PRs created in range</h3>${body}`;
+}
+
+function repoTurnaround(r: UserReport, o: RenderOptions) {
+  const repos = r.reviews.turnaroundByRepo;
+  if (!repos.length) return "";
+  const id = `all-repos-${esc(r.login)}`;
+  // Keep a single table so sorting still includes the collapsed rows.
+  const toggle = repos.length > REPO_LIMIT
+    ? `<input type="checkbox" class="all-repos" id="${id}"> <label for="${id}">Show all ${repos.length} repositories</label>`
+    : "";
+  return `<div><h4>Review turnaround by repository</h4>` + toggle +
+    table(["Repo", "Timed PRs", "Median turnaround"], repos.map((row) => [
+      repoLink(row.repo, o), String(row.timedPRs), fmtH(row.medianTurnaroundHours),
+    ]), [1, 2]) + "</div>";
 }
 
 function userReviews(r: UserReport, style: PersonStyle, o: RenderOptions) {
@@ -770,20 +775,7 @@ function userReviews(r: UserReport, style: PersonStyle, o: RenderOptions) {
       `${v.followOnApprovals} follow-on (${pct(v.followOnShare)}).</p>`;
   const body = v.prs.length
     ? summary +
-      (v.timedPRs
-        ? `<h4>Review turnaround by repository</h4>` +
-          table(["Repo", "Timed PRs", "Median turnaround"], v.turnaroundByRepo.map((row) => [
-            repoLink(row.repo, o), String(row.timedPRs), fmtH(row.medianTurnaroundHours),
-          ]), [1, 2]) + `<h4>Reviews by PR</h4>`
-        : "") +
-      table(["PR", "Title", "Author", "Their reviews", "Turnaround", "Clock started at"],
-        v.prs.map((p) => [
-          prLink(p), esc(p.title), who(p.author, o),
-          esc(p.states.map((x) => STATE_LABEL[x]).join(", ")) +
-            (p.approval ? ` <span class="muted">(${p.approval === "rubber-stamp" ? "possible rubber stamp" : esc(p.approval)})</span>` : ""),
-          p.turnaroundHours === null ? `<span class="muted">first review before range</span>` : fmtH(p.turnaroundHours),
-          p.startEvent ?? "–",
-        ]), [4]) +
+      repoTurnaround(r, o) +
       (full
         ? `<p class="muted">${esc(TURNAROUND_NOTE)} Every review counts in the totals; only the first on each PR gives a turnaround.</p>`
         : "")
@@ -796,8 +788,39 @@ function userReviews(r: UserReport, style: PersonStyle, o: RenderOptions) {
     : `<h3>Reviews submitted in range</h3>${body}`;
 }
 
+function prDetails(r: UserReport, style: PersonStyle, o: RenderOptions) {
+  const { authored: a, reviews: v } = r;
+  const authored = a.prs.length
+    ? `<details><summary>PRs created (${a.prs.length})</summary>` +
+      table(["PR", "Title", "Final PR size (lines)", "Time to first review", "State"],
+        a.prs.map((p) => [
+          prLink(p),
+          esc(p.title) + (p.possibleRubberStamp ? ` <span class="muted">(possible rubber-stamp approval)</span>` : ""),
+          String(p.finalLines), p.hoursToFirstReview === null ? "" : fmtH(p.hoursToFirstReview), p.state,
+        ]), [2, 3]) +
+      (style === "full" && a.prs.some((p) => p.possibleRubberStamp)
+        ? `<p class="muted">A possible rubber-stamp approval flags the PR: its first approval came within ` +
+          `${esc(r.rubberStamp.maxHours)}h on a final PR size over ${esc(r.rubberStamp.minLines)} lines. ` +
+          `Elapsed time only, not a verdict.</p>`
+        : "") + "</details>"
+    : "";
+  const reviewed = v.prs.length
+    ? `<details><summary>Reviews by PR (${v.prs.length})</summary>` +
+      table(["PR", "Title", "Author", "Their reviews", "Turnaround", "Clock started at"],
+        v.prs.map((p) => [
+          prLink(p), esc(p.title), who(p.author, o),
+          esc(p.states.map((x) => STATE_LABEL[x]).join(", ")) +
+            (p.approval ? ` <span class="muted">(${p.approval === "rubber-stamp" ? "possible rubber stamp" : esc(p.approval)})</span>` : ""),
+          p.turnaroundHours === null ? `<span class="muted">first review before range</span>` : fmtH(p.turnaroundHours),
+          p.startEvent ?? "–",
+        ]), [4]) + "</details>"
+    : "";
+  return authored + reviewed;
+}
+
 /** The `--user` personal report as one self-contained page, in the same style as `renderHtml`. */
 export function renderUserHtml(r: UserReport, o: RenderOptions = {}): string {
+  const details = prDetails(r, "full", o);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PR report for ${esc(r.login)}, ${esc(r.since)} to ${esc(r.until)}</title>
@@ -807,13 +830,14 @@ ${o.served ? `<p><a href="${esc(o.served.overviewHref)}">← Overview</a></p>` :
 <header><h1>PR report for ${esc(r.login)}</h1>
 <p class="muted">${esc(r.since)} to ${esc(r.until)}, ${esc(r.scope)}${r.includeBots ? ", bots included" : ""}. Generated ${esc(r.generatedAt.slice(0, 16).replace("T", " "))} UTC.${dataAsOfNote(o)}
 A <em>review</em> is a review formally submitted by someone other than the PR's author.</p>
-<nav><a href="#reviews">Reviews submitted in range</a><a href="#requests">Review requests</a>${o.seasonality !== undefined ? '<a href="#seasonality">Activity seasonality</a>' : ""}<a href="#authored">PRs created in range</a></nav></header>
+<nav><a href="#reviews">Reviews submitted in range</a><a href="#requests">Review requests</a>${o.seasonality !== undefined ? '<a href="#seasonality">Activity seasonality</a>' : ""}<a href="#authored">PRs created in range</a>${details ? '<a href="#pr-details">PR details</a>' : ""}</nav></header>
 ${o.served?.top ?? ""}
 ${reviewRecap(r, o)}
 ${userReviews(r, "full", o)}
 ${requestSection(r.requests, o, true)}
 ${seasonalSection(o.seasonality)}
 ${userAuthored(r, "full")}
+${details ? `<section id="pr-details"><h2>PR details</h2>${details}</section>` : ""}
 </main>${servedTail(o)}</body></html>
 `;
 }
