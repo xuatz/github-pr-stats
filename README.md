@@ -12,7 +12,7 @@ Replace `my-org`, `my-repo`, `my-team` (team slug) and `alice` (GitHub login) wi
 | --- | --- |
 | Sync recent changes | `bun run sync --org my-org` |
 | Backfill history or resume an interrupted backfill | `bun run sync --org my-org --since 2021-12-20` |
-| Pick a report and multiple people offline | `bun run tui` |
+| Pick reports for people or repositories offline | `bun run tui` |
 | Browse stored reports at [localhost:4319](http://localhost:4319) | `bun run serve` |
 | Entire organization | `bun run stats --org my-org` |
 | One repository | `bun run stats --org my-org --repo my-repo` |
@@ -23,9 +23,11 @@ Replace `my-org`, `my-repo`, `my-team` (team slug) and `alice` (GitHub login) wi
 | Recalculate from stored PRs without syncing | `bun run stats --org my-org --offline` |
 | Save HTML and JSON reports | `bun run stats --org my-org --html report.html --json report.json` |
 
-### Year-end report and individual cards
+### Year-end reports and cards
 
-Run `bun run tui` to generate cards from synced PRs. Choose **Report cards** and a year, then type to search for a login. Press **Tab** to toggle each person and **Enter** to review your choices. You can also generate detailed personal reports or one overview for everyone. See the [offline report picker](docs/usage.md#offline-report-picker) for details.
+Run `bun run tui` to generate cards from synced PRs. Choose **Repository report cards** for one HTML card per repo, or **Report cards** for one per person. Repo cards default to the last 365 days through the latest selected sync date. They celebrate [six team awards](docs/usage.md#repository-report-cards), including the top five reviewers, leading approvers and fastest reviewers.
+
+To change the period, pick a calendar year or custom dates. Type to search, press **Tab** to toggle selections and **Enter** to continue. The picker also generates detailed personal reports or one overview for everyone. See the [offline report picker](docs/usage.md#offline-report-picker) for details.
 
 To sync and generate one HTML report for the organization and a separate `<login>.html` card for each active human author or reviewer, run the following command.
 

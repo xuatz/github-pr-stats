@@ -107,7 +107,7 @@ function longestStreak(dates: Set<string>) {
 
 type Activity = { at: string; pr: string };
 
-function buildRhythm(events: Activity[], timeZone: string) {
+export function buildRhythm(events: Activity[], timeZone: string) {
   const byMonth = new Map<string, Set<string>>();
   const weekdays = Array(7).fill(0), hourly = Array(24).fill(0);
   const dates = new Set<string>();

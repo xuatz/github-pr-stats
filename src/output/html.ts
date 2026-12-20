@@ -9,6 +9,7 @@ import { approvalShares, median, SIZE_BUCKETS, sortedApprovers } from "../report
 import { type Change, MIN_SPEED_PRS } from "../reports/recap.ts";
 import type { Seasonality } from "../reports/seasonality.ts";
 import type { People } from "../reports/people.ts";
+import type { RepoCard } from "../reports/repo-card.ts";
 import type { Report } from "../reports/report.ts";
 import { MIN_REPO_PRS, STATE_LABEL, TURNAROUND_NOTE, type UserReport } from "../reports/user-report.ts";
 
@@ -646,6 +647,10 @@ function someOf(names: string[], show: (name: string) => string) {
     : shown.join("");
 }
 
+const award = (icon: string, label: string, value: string, detail: string, extra = "") =>
+  `<div><dt><span aria-hidden="true">${icon}</span> ${label}</dt><dd><strong>${value}</strong></dd>` +
+  `<dd>${detail}</dd>${extra}</div>`;
+
 function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
   const {
     mvp, fastest, soulmate, secretAdmirer, newFriends, changes, opened, reviewed, rescues, firstReviews, raisedTheBar,
@@ -655,8 +660,7 @@ function reviewRecap(r: UserReport, o: RenderOptions, standalone = false) {
   let cards: string[] = [];
   const group = (title: string) => groups.push([title, cards = []]);
   const card = (icon: string, label: string, value: string, detail: string, extra = "") =>
-    cards.push(`<div><dt><span aria-hidden="true">${icon}</span> ${label}</dt><dd><strong>${value}</strong></dd>` +
-      `<dd>${detail}</dd>${extra}</div>`);
+    cards.push(award(icon, label, value, detail, extra));
   const name = (p: { login: string; tied: number }) => who(p.login, o) +
     (p.tied ? ` <small class="muted">(tied with ${p.tied} more)</small>` : "");
   const rankedList = (rows: string[], heading = "") =>
@@ -905,16 +909,100 @@ ${details ? `<section id="pr-details"><h2>PR details</h2>${details}</section>` :
 // A separate document for sharing. Only the headline totals and highlights
 // belong here. Never embed the detailed report or server navigation.
 export function renderCardHtml(r: UserReport): string {
+  return cardPage(r, {
+    subject: r.login, heading: `@${r.login}`, intro: personaLine(r),
+    opened: r.authored.opened, merged: r.authored.merged, reviewed: r.reviews.prsReviewed,
+    highlights: reviewRecap(r, {}, true),
+    footer: `${esc(r.scope)} · Counts PRs opened and reviews submitted in this period. Bots excluded. Times in ${esc(r.recap.rhythm.timeZone)}.`,
+  });
+}
+
+const TEAM_AWARDS_CSS = `
+.boards+h2{margin-top:30px}
+.boards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}
+.board{background:var(--surface);padding:16px 18px 10px;border-radius:14px;break-inside:avoid}
+.board:nth-child(4n+2),.board:nth-child(4n+3){background:#e5f8f1}
+#recap .board h3{margin:0;font-size:1.08rem}
+.board p{font-size:.85rem;color:var(--muted)}
+.board ol{padding:0;margin:12px 0 0;list-style:none}
+.board li{display:grid;grid-template-columns:1.5rem 1fr auto;align-items:center;gap:6px;padding:7px 0;font-size:.92rem}
+.board li+li{border-top:1px solid #15274e19}
+.board .gold{font-weight:750}
+.board .rank{text-align:center;font-variant-numeric:tabular-nums}
+.board .score{text-align:right;font-variant-numeric:tabular-nums}
+.board .score small{display:block;font-weight:400;color:var(--muted)}
+`;
+
+function reviewTime(seconds: number) {
+  const h = Math.floor(seconds / 3600), m = Math.floor(seconds / 60) % 60, s = seconds % 60;
+  return [h && `${h}h`, m && `${m}m`, s && `${s}s`].filter(Boolean).join(" ") || "0s";
+}
+
+function teamAwards(r: RepoCard) {
+  const boards: string[] = [];
+  function board(icon: string, title: string, subtitle: string, scores: RepoCard["reviewers"],
+    format: (n: number) => string) {
+    if (!scores.length) return;
+    const rows = scores.map(({ rank, login, value, sample }) => {
+      const medal = ["🥇", "🥈", "🥉"][rank - 1] ?? rank;
+      return `<li${rank === 1 ? ' class="gold"' : ""}><span class="rank" aria-label="Rank ${rank}">${medal}</span><span>@${esc(login)}</span>` +
+        `<span class="score">${format(value)}${sample ? `<small>${plural(sample, "PR")}</small>` : ""}</span></li>`;
+    });
+    boards.push(`<div class="board"><h3><span aria-hidden="true">${icon}</span> ${title}</h3>` +
+      `<p>${subtitle}</p><ol>${rows.join("")}</ol></div>`);
+  }
+  const prs = (n: number) => plural(n, "PR");
+  board("🏆", "Top reviewers", "Most distinct PRs reviewed", r.reviewers, prs);
+  board("🌟", "Leading approvals", "First to approve a PR", r.leading, n => plural(n, "approval"));
+  const minimum = r.speedMinimum > 1 ? ` · ${r.speedMinimum}+ PRs` : "";
+  board("⚡", "Fastest reviewers", `Median time to start reviewing${minimum}`, r.fastest, reviewTime);
+  board("🙌", "First responders", "First to submit a review", r.first, prs);
+  board("🤝", "Most authors supported", "Different people whose PRs they reviewed", r.supported, n => plural(n, "author"));
+  board("✍️", "Top authors", "Most PRs opened", r.topAuthors, prs);
+  if (!boards.length) return "";
+  return `<h2>Team awards</h2><div class="boards">${boards.join("")}</div>`;
+}
+
+export function renderRepoCardHtml(r: RepoCard, range: { since: string; until: string }, dataAsOf: string | null) {
+  const cards: string[] = [];
+  if (r.teamwork) cards.push(award("🎉", "Team effort", prLink(r.teamwork),
+    `${plural(r.teamwork.reviewers, "reviewer")} pitched in · ${esc(r.teamwork.title)}`));
+  if (r.medianHoursToFirstReview !== null) cards.push(award("⏱️", "First review", duration(r.medianHoursToFirstReview),
+    "Median wait for a first review on PRs opened this period."));
+  if (r.merged) cards.push(award("🚀", "Code shipped",
+    `+${r.additions.toLocaleString("en-US")} / −${r.deletions.toLocaleString("en-US")}`,
+    `Lines added and removed across ${plural(r.merged, "merged PR")}.`));
+  if (r.largest) cards.push(award("📦", "Largest merge", prLink(r.largest),
+    `${plural(r.largest.lines, "line")} changed · ${esc(r.largest.title)}`));
+  const { busiestMonth, favouriteDay, streak, timeZone } = r.rhythm;
+  if (busiestMonth) cards.push(award("📅", "Busiest month", esc(monthName(busiestMonth.month)),
+    `${plural(busiestMonth.prs, "PR")} opened or reviewed.`));
+  if (favouriteDay) cards.push(award("🗓️", "Busiest day of the week", favouriteDay.day,
+    `${pct(favouriteDay.share)} of PR openings and reviews fell on a ${favouriteDay.day}.`));
+  if (streak) cards.push(award("🔥", "Longest streak", plural(streak.days, "working day"),
+    `PRs opened or reviewed from ${esc(dayName(streak.from))} to ${esc(dayName(streak.to))}.`));
+  const highlights = cards.length ? `<h2>Repository highlights</h2><dl class="awards">${cards.join("")}</dl>` : "";
+  const awards = teamAwards(r);
+  return cardPage(range, {
+    subject: r.repo, heading: r.repo, css: TEAM_AWARDS_CSS,
+    intro: `<p>${plural(r.authorCount, "author")} · ${plural(r.reviewerCount, "reviewer")}</p>`,
+    opened: r.opened, merged: r.merged, reviewed: r.reviewed,
+    highlights: awards || highlights ? `<section id="recap">${awards}${highlights}</section>` : "",
+    footer: `Merge counts and the first review median cover PRs opened in this period. Review awards include older PRs reviewed during the period. ` +
+      `Bots excluded. Times in ${esc(timeZone)}.${dataAsOfNote({ dataAsOf })}`,
+  });
+}
+
+function cardPage(r: { since: string; until: string }, card: {
+  subject: string; heading: string; intro: string; opened: number; merged: number; reviewed: number;
+  highlights: string; footer: string; css?: string;
+}) {
   const year = r.since.slice(0, 4);
   const title = r.since === `${year}-01-01` && r.until === `${year}-12-31` ? `${year} in review` : "PR highlights";
-  const stats = [
-    [r.authored.opened, "PRs opened"],
-    [r.authored.merged, "PRs merged"],
-    [r.reviews.prsReviewed, "PRs reviewed"],
-  ];
+  const stats = [[card.opened, "PRs opened"], [card.merged, "PRs merged"], [card.reviewed, "PRs reviewed"]];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title} · ${esc(r.login)}</title>
+<title>${title} · ${esc(card.subject)}</title>
 <style>
 :root{--surface:#f3f5ff;--grid:#dbe0f0;--muted:#525c79}
 *{box-sizing:border-box}
@@ -929,16 +1017,17 @@ p,h2{margin:0}h2{margin-bottom:16px}h3{margin:26px 0 8px}
 .totals div{flex:1;display:flex;flex-direction:column-reverse;justify-content:flex-end}
 .totals dt{font-size:.9rem}.totals dd{font-size:clamp(1.8rem,5vw,3rem);line-height:1.2;font-weight:750;margin:0;color:#a7f3da}
 ${RECAP_CSS}
+${card.css ?? ""}
 .awards div{flex-basis:220px}.awards div:nth-child(2n){background:#e5f8f1}.muted,footer{color:var(--muted)}
 a{color:#3149aa}footer{padding-top:20px;padding-bottom:20px;border-top:1px solid var(--grid);font-size:.85rem;overflow-wrap:anywhere}
 @media print{body{padding:0}main{box-shadow:none}header,.totals dd,header small{color:inherit}.awards div{break-inside:avoid}}
 </style></head>
-<body><main><header><small>${title}</small><h1>@${esc(r.login)}</h1>
+<body><main><header><small>${title}</small><h1>${esc(card.heading)}</h1>
 <p>${esc(r.since)} to ${esc(r.until)}</p>
-${personaLine(r)}
+${card.intro}
 <dl class="totals">${stats.map(([n, label]) => `<div><dt>${label}</dt><dd>${n}</dd></div>`).join("")}</dl></header>
-${reviewRecap(r, {}, true)}
-<footer>${esc(r.scope)} · Counts PRs opened and reviews submitted in this period. Bots excluded. Times in ${esc(r.recap.rhythm.timeZone)}.</footer>
+${card.highlights}
+<footer>${card.footer}</footer>
 </main></body></html>
 `;
 }
