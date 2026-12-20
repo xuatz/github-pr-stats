@@ -326,9 +326,11 @@ describe("personal review recap", () => {
       pr("eve", { reviews: [review("alice", "COMMENTED", "2026-12-02T12:00:00Z")] }),
     ], { includeBots: true });
     expect(r.recap).toMatchObject({ rescues: 2, authors: 2, repos: 2 });
-    const card = renderCardHtml(r);
-    expect(card).toContain("67% of your first reviews came after more than 24 hours, excluding weekends.");
-    expect(card).toContain("The median wait on those PRs was 27.0h.");
+    const card = renderCardHtml(r).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(card).toContain(
+      "To the rescue 2 PRs You stepped in when these PRs had been waiting more than 24 hours " +
+      "for a first human review, excluding weekends. The median wait was 27.0h.",
+    );
   });
 
   test("the rescue card skips local weekends for the cutoff, median and three longest waits", () => {
@@ -342,8 +344,8 @@ describe("personal review recap", () => {
     const saturday = waited("2026-11-07T08:00:00Z", "2026-11-09T23:00:00Z"); // 32h
     const below = waited("2026-11-06T10:00:00Z", "2026-11-09T05:00:00Z"); // 19h
     const card = renderCardHtml(build([short, across, longest, saturday, below], { timeZone: "Asia/Tokyo" }));
-    expect(card).toContain("80% of your first reviews");
-    expect(card).toContain("35.5h");
+    expect(card.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")).toContain("To the rescue 4 PRs");
+    expect(card).toContain("The median wait was 35.5h.");
     expect([...card.matchAll(/href="([^"]+)">web#\d+<\/a> · ([\d.]+h)/g)].map(m => m.slice(1))).toEqual([
       [longest.url, "42.0h"], [across.url, "39.0h"], [saturday.url, "32.0h"],
     ]);
